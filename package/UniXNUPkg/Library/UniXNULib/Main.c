@@ -83,6 +83,8 @@ UniXNURun (
   // SimpleFileSystem and payload discovery reports that no payload exists.
   //
   UniXNUConnectAll ();
+  UniXNUInstallBootRamDisk ();
+  UniXNUConnectAll ();
 
   UniXNUConfigLoad (ImageHandle, &Config);
   UniXNULog (
@@ -111,11 +113,11 @@ UniXNURun (
   UnicodeSPrint (
     Ui.Info,
     sizeof (Ui.Info),
-    L"drivers %u loaded / %u failed    kits %u    acpi %u",
+    L"drivers %u/%u  kits %u  %s",
     (UINT32)Stats.DriversLoaded,
     (UINT32)Stats.DriversFailed,
     (UINT32)Config.KitsLoaded,
-    (UINT32)Stats.AcpiInstalled
+    UniXNUGetBootRamDiskStatus ()
     );
 
   Countdown = TRUE;

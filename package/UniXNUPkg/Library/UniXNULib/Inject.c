@@ -77,6 +77,9 @@ UniXNUInjectDrivers (
   EFI_DEVICE_PATH_PROTOCOL   *Path;
   EFI_HANDLE                 Image;
   EFI_LOADED_IMAGE_PROTOCOL  *Loaded;
+  VOID                       *DriverImage;
+  UINTN                      DriverImageSize;
+  EFI_STATUS                 PathStatus;
   BOOLEAN                    NeedConnect;
 
   NeedConnect = FALSE;
@@ -90,8 +93,40 @@ UniXNUInjectDrivers (
       continue;
     }
 
-    Status = gBS->LoadImage (FALSE, ImageHandle, Path, NULL, 0, &Image);
+    Image      = NULL;
+    Status     = gBS->LoadImage (FALSE, ImageHandle, Path, NULL, 0, &Image);
+    PathStatus = Status;
     FreePool (Path);
+    if (Status == EFI_ACCESS_DENIED) {
+      //
+      // Vendor Security2 implementations (e.g. OPD2515 GBL/BDS) reject file
+      // paths on memory-backed volumes with EFI_ACCESS_DENIED. Retry from a
+      // private pool buffer with a NULL device path; LoadImage still runs
+      // firmware Security2 checks without modifying BDS.
+      //
+      DriverImage = NULL;
+      Status      = UniXNUReadFile (Driver->Volume, Driver->File, &DriverImage, &DriverImageSize);
+      if (!EFI_ERROR (Status)) {
+        Status = gBS->LoadImage (
+                        FALSE,
+                        ImageHandle,
+                        NULL,
+                        DriverImage,
+                        DriverImageSize,
+                        &Image
+                        );
+        FreePool (DriverImage);
+      }
+
+      UniXNULog (
+        "driver %s (%a): path load failed: %r; memory load: %r",
+        Driver->File,
+        Driver->Origin,
+        PathStatus,
+        Status
+        );
+    }
+
     if (EFI_ERROR (Status)) {
       //
       // LoadImage may hand back a handle on security failures; drop it.
@@ -100,7 +135,10 @@ UniXNUInjectDrivers (
         gBS->UnloadImage (Image);
       }
 
-      UniXNULog ("driver %s (%a): load failed: %r", Driver->File, Driver->Origin, Status);
+      if (Status == PathStatus) {
+        UniXNULog ("driver %s (%a): load failed: %r", Driver->File, Driver->Origin, Status);
+      }
+
       NoteDriverFailure (Config, Driver->File, "load failed", Status);
       Stats->DriversFailed++;
       continue;

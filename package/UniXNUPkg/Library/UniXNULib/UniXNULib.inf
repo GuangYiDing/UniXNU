@@ -16,6 +16,7 @@
 [Sources]
   Internal.h
   Boot.c
+  BootRamDisk.c
   Config.c
   Font.c
   FontOcLike.c

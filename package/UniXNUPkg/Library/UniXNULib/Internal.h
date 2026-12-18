@@ -452,6 +452,16 @@ UniXNUInstallInitrd (
   OUT EFI_HANDLE  *Handle
   );
 
+EFI_STATUS
+UniXNUInstallBootRamDisk (
+  VOID
+  );
+
+CONST CHAR16 *
+UniXNUGetBootRamDiskStatus (
+  VOID
+  );
+
 VOID
 UniXNUUninstallInitrd (
   IN EFI_HANDLE  Handle
