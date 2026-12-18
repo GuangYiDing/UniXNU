@@ -55,7 +55,10 @@ sys.path.insert(0, str(ROOT / 'drivers/DarwinBoot/Test'))
 import packed_ramdisk  # noqa: E402
 
 TEMPLATE = 'System/Library/Templates/Data'
-KEEP = ('private/', 'Users/', 'Library/Preferences/', 'Library/Keychains/')
+KEEP = ('private/', 'Users/', 'Library/Preferences/', 'Library/Keychains/',
+        'Library/Apple/System/Library/Extensions/', 'Library/Apple/System/Library/LaunchAgents/',
+        'Library/Apple/System/Library/LaunchDaemons/', 'Library/Apple/System/Library/Receipts/',
+        'Library/Apple/System/Library/InstallerSandboxes/')
 DSLOCAL = 'private/var/db/dslocal/nodes/Default'
 SETUP_SKIP = 'Library/Managed Preferences/com.apple.SetupAssistant.managed.plist'
 LOGINWINDOW_PREFS = 'Library/Preferences/com.apple.loginwindow.plist'
@@ -67,7 +70,10 @@ SETUP_SKIP_ITEMS = ['Accessibility', 'AdditionalPrivacySettings', 'Appearance', 
                     'DisplayTone', 'EnableLockdownMode', 'FileVault', 'iCloudDiagnostics', 'iCloudStorage', 'Intelligence', 'Location',
                     'OSShowcase', 'Privacy', 'Restore', 'Safety', 'ScreenTime', 'Siri', 'SoftwareUpdate', 'TermsOfAddress', 'TextSize',
                     'TOS', 'TouchIDPrompt', 'UnlockWithWatch', 'Wallpaper', 'Welcome']
-READONLY = ('Library/Apple', 'Library/Application Support/Apple', 'Library/Documentation', 'Library/WebServer')
+READONLY = ('Library/Apple/Library', 'Library/Apple/usr',
+            'Library/Apple/System/Library/CoreServices',
+            'Library/Apple/System/Library/PrivateFrameworks',
+            'Library/Application Support/Apple', 'Library/Documentation', 'Library/WebServer')
 
 
 def main():
