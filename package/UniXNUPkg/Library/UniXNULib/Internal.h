@@ -462,6 +462,11 @@ UniXNUGetBootRamDiskStatus (
   VOID
   );
 
+EFI_HANDLE
+UniXNUGetBootRamDiskHandle (
+  VOID
+  );
+
 VOID
 UniXNUUninstallInitrd (
   IN EFI_HANDLE  Handle

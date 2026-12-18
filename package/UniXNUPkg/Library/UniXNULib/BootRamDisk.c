@@ -56,6 +56,7 @@ STATIC BOOT_RAMDISK_DEVICE_PATH  mBootRamDiskDevicePath = {
 STATIC UINT8                    *mBootRamDiskBase;
 STATIC EFI_BLOCK_IO_MEDIA       mBootRamDiskMedia;
 STATIC EFI_BLOCK_IO_PROTOCOL    mBootRamDiskBlockIo;
+STATIC EFI_HANDLE               mBootRamDiskHandle;
 STATIC CHAR16                   mBootRamDiskStatus[64] = L"ramdisk: none";
 
 STATIC
@@ -73,6 +74,14 @@ UniXNUGetBootRamDiskStatus (
   )
 {
   return mBootRamDiskStatus;
+}
+
+EFI_HANDLE
+UniXNUGetBootRamDiskHandle (
+  VOID
+  )
+{
+  return mBootRamDiskHandle;
 }
 
 STATIC
@@ -451,6 +460,7 @@ UniXNUInstallBootRamDisk (
     ReadUnaligned32 (mBootRamDiskBase) & 0xFFFF
     );
 
+  mBootRamDiskHandle = Handle;
   gBS->ConnectController (Handle, NULL, NULL, TRUE);
   return EFI_SUCCESS;
 }

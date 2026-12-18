@@ -1556,9 +1556,17 @@ UniXNUConfigLoad (
   Loaded = FALSE;
 
   //
-  // The volume UniXNU was started from wins; then every other volume.
+  // An active in-memory fastboot boot ramdisk ALWAYS wins over persistent disk
+  // volumes so tethered dev/rescue `fastboot boot` never boots a stale on-disk
+  // unixnu.toml. Otherwise the volume UniXNU was started from wins, then every
+  // other volume (e.g. LUN0 p17 unixnu_esp).
   //
-  if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
+  if (UniXNUGetBootRamDiskHandle () != NULL) {
+    Loaded = TryVolume (Config, UniXNUGetBootRamDiskHandle ());
+  }
+
+  if (!Loaded && (Config->Error[0] == '\0') &&
+      !EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
     Loaded = TryVolume (Config, Self->DeviceHandle);
   }
 
