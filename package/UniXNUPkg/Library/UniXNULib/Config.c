@@ -1377,6 +1377,7 @@ ApplyRoot (
   TOML_NODE    *Acpi;
   TOML_NODE    *Default;
   TOML_NODE    *Fallback;
+  CONST CHAR8  *BgPlatform;
   CONST CHAR8  *Console;
   CONST CHAR8  *Layout;
   CONST CHAR8  *Theme;
@@ -1390,6 +1391,11 @@ ApplyRoot (
   Config->Timeout         = (INTN)TomlGetInteger (Boot, "timeout", 5);
   Config->FallbackIndex   = MAX_UINTN;
   Config->MaxFailures     = (UINTN)MAX (0, MIN (15, TomlGetInteger (Boot, "max_failures", 0)));
+  BgPlatform              = TomlGetString (Boot, "boot_guard_platform", NULL);
+  Config->BootGuardPlatform[0] = '\0';
+  if ((BgPlatform != NULL) && (BgPlatform[0] != '\0')) {
+    AsciiSPrint (Config->BootGuardPlatform, sizeof (Config->BootGuardPlatform), "%a", BgPlatform);
+  }
   Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
   Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
   Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);

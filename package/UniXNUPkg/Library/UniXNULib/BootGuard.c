@@ -51,6 +51,18 @@
 #define SPMI_STATUS_DONE       1U
 #define SPMI_STATUS_ERR_MASK   0x0EU
 
+//
+// Verified SM8845 (alor / canoe) SPMI PMIC Arbiter v8 fixed MMIO bases from
+// OPD2515 firmware DT (qcom,canoe-spmi-pmic-arb). Used ONLY when UEFI BDS
+// chainload (e.g. SuperFb) provides no gFdtTableGuid AND unixnu.toml [boot]
+// explicitly declares boot_guard_platform = "qcom-sm8845".
+//
+#define BG_SM8845_SPMI_CORE_BASE  0x0C400000ULL
+#define BG_SM8845_SPMI_CHN_BASE   0x0C900000ULL
+#define BG_SM8845_SPMI_OBS_BASE   0x0C4C0000ULL
+#define BG_SM8845_SPMI_MAP_BASE   0x0C403000ULL
+#define BG_SM8845_SPMI_OWN_BASE   0x0C42A000ULL
+
 typedef struct {
   BOOLEAN  Probed;
   BOOLEAN  Ready;
@@ -291,31 +303,17 @@ BgSpmiWriteCell (
 
 STATIC
 BOOLEAN
-BgProbeSpmi (
-  VOID
+BgDiscoverSpmiFromFdt (
+  OUT UINT64  *CoreBase,
+  OUT UINT64  *MapBase,
+  OUT UINT64  *ObsBase,
+  OUT UINT64  *ChnBase,
+  OUT UINT64  *OwnBase
   )
 {
-  VOID    *Fdt;
-  INT32   ArbNode;
-  INT32   SubNode;
-  UINT64  CoreBase;
-  UINT64  MapBase;
-  UINT64  ObsBase;
-  UINT64  ChnBase;
-  UINT64  OwnBase;
-  UINT32  Ver;
-  UINT32  Feat;
-  UINT32  MaxApids;
-  UINT32  Apid;
-  INT32   FoundApid;
-  UINT32  SzWord;
-
-  if (mBgSpmi.Probed) {
-    return mBgSpmi.Ready;
-  }
-
-  mBgSpmi.Probed = TRUE;
-  mBgSpmi.Ready  = FALSE;
+  VOID   *Fdt;
+  INT32  ArbNode;
+  INT32  SubNode;
 
   if (EFI_ERROR (EfiGetSystemConfigurationTable (&gFdtTableGuid, &Fdt)) ||
       (Fdt == NULL) ||
@@ -333,33 +331,79 @@ BgProbeSpmi (
     return FALSE;
   }
 
-  CoreBase = 0ULL;
-  MapBase  = 0ULL;
-  ObsBase  = 0ULL;
-  ChnBase  = 0ULL;
-  OwnBase  = 0ULL;
+  *CoreBase = 0ULL;
+  *MapBase  = 0ULL;
+  *ObsBase  = 0ULL;
+  *ChnBase  = 0ULL;
+  *OwnBase  = 0ULL;
 
-  if (!FdtFindNamedReg64 (Fdt, ArbNode, "core", &CoreBase) ||
-      !FdtFindNamedReg64 (Fdt, ArbNode, "chnl_map", &MapBase) ||
-      !FdtFindNamedReg64 (Fdt, ArbNode, "obsrvr", &ObsBase) ||
-      !FdtFindNamedReg64 (Fdt, ArbNode, "chnls", &ChnBase))
+  if (!FdtFindNamedReg64 (Fdt, ArbNode, "core", CoreBase) ||
+      !FdtFindNamedReg64 (Fdt, ArbNode, "chnl_map", MapBase) ||
+      !FdtFindNamedReg64 (Fdt, ArbNode, "obsrvr", ObsBase) ||
+      !FdtFindNamedReg64 (Fdt, ArbNode, "chnls", ChnBase))
   {
     return FALSE;
   }
 
   for (SubNode = FdtFirstSubnode (Fdt, ArbNode); SubNode >= 0; SubNode = FdtNextSubnode (Fdt, SubNode)) {
-    if (FdtFindNamedReg64 (Fdt, SubNode, "chnl_owner", &OwnBase)) {
+    if (FdtFindNamedReg64 (Fdt, SubNode, "chnl_owner", OwnBase)) {
       break;
     }
   }
 
-  if (OwnBase == 0ULL) {
-    return FALSE;
+  return (*OwnBase != 0ULL);
+}
+
+STATIC
+BOOLEAN
+BgProbeSpmi (
+  IN CONST CHAR8  *PlatformHint
+  )
+{
+  UINT64       CoreBase;
+  UINT64       MapBase;
+  UINT64       ObsBase;
+  UINT64       ChnBase;
+  UINT64       OwnBase;
+  CONST CHAR8  *Source;
+  UINT32       Ver;
+  UINT32       Feat;
+  UINT32       MaxApids;
+  UINT32       Apid;
+  INT32        FoundApid;
+  UINT32       SzWord;
+
+  if (mBgSpmi.Probed) {
+    return mBgSpmi.Ready;
+  }
+
+  mBgSpmi.Probed = TRUE;
+  mBgSpmi.Ready  = FALSE;
+
+  CoreBase = 0ULL;
+  MapBase  = 0ULL;
+  ObsBase  = 0ULL;
+  ChnBase  = 0ULL;
+  OwnBase  = 0ULL;
+  Source   = "fdt";
+
+  if (!BgDiscoverSpmiFromFdt (&CoreBase, &MapBase, &ObsBase, &ChnBase, &OwnBase)) {
+    if ((PlatformHint != NULL) && (AsciiStriCmp (PlatformHint, "qcom-sm8845") == 0)) {
+      CoreBase = BG_SM8845_SPMI_CORE_BASE;
+      ChnBase  = BG_SM8845_SPMI_CHN_BASE;
+      ObsBase  = BG_SM8845_SPMI_OBS_BASE;
+      MapBase  = BG_SM8845_SPMI_MAP_BASE;
+      OwnBase  = BG_SM8845_SPMI_OWN_BASE;
+      Source   = "qcom-sm8845";
+    } else {
+      return FALSE;
+    }
   }
 
   Ver  = BgMmioRd32 (CoreBase + 0x00ULL);
   Feat = BgMmioRd32 (CoreBase + 0x04ULL);
-  if (((Ver >> 28) & 0x0FU) < 8U) {
+  if ((Ver == 0U) || (Ver == 0xFFFFFFFFU) || (((Ver >> 28) & 0x0FU) < 8U)) {
+    UniXNULog ("boot-guard: SPMI ver=0x%08x unsupported (%a)", Ver, Source);
     return FALSE;
   }
 
@@ -389,6 +433,7 @@ BgProbeSpmi (
   }
 
   if (FoundApid < 0) {
+    UniXNULog ("boot-guard: sdam@7100 EE=0 APID not found (%a)", Source);
     return FALSE;
   }
 
@@ -404,7 +449,7 @@ BgProbeSpmi (
   }
 
   mBgSpmi.Ready = TRUE;
-  UniXNULog ("boot-guard: SPMI v8 sdam@7100 ready (apid=%d)", FoundApid);
+  UniXNULog ("boot-guard: SPMI v8 sdam@7100 ready (%a, apid=%d)", Source, FoundApid);
   return TRUE;
 }
 
@@ -433,7 +478,7 @@ UniXNUBootGuardPrepare (
     return;
   }
 
-  if (!BgProbeSpmi ()) {
+  if (!BgProbeSpmi (Config->BootGuardPlatform)) {
     return;
   }
 

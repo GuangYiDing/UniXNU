@@ -266,6 +266,7 @@ typedef struct {
   UINTN          DefaultIndex;
   UINTN          FallbackIndex;    ///< Boot Guard fallback entry index (MAX_UINTN = none).
   UINTN          MaxFailures;      ///< Consecutive unconfirmed boots before fallback (0 = off).
+  CHAR8          BootGuardPlatform[32]; ///< Optional SPMI fallback hint when UEFI lacks FDT (e.g. "qcom-sm8845").
   BOOLEAN        BootGuardAvailable;
   BOOLEAN        BootGuardTripped;
   UINT8          BootGuardFailCount;
