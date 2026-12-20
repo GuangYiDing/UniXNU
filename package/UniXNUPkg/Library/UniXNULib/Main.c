@@ -87,6 +87,7 @@ UniXNURun (
   UniXNUConnectAll ();
 
   UniXNUConfigLoad (ImageHandle, &Config);
+  UniXNUBootGuardPrepare (&Config);
   UniXNULog (
     "config: %u entries, %u drivers, %u dt patches, %u acpi tables, %u slices, %u kits loaded, %u skipped",
     (UINT32)Config.EntryCount,
@@ -156,6 +157,7 @@ UniXNURun (
       continue;
     }
 
+    UniXNUBootGuardOnLaunch (&Config, Index);
     Status = UniXNUBootEntry (ImageHandle, &Config, &BootCopy);
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
       return EFI_SUCCESS;

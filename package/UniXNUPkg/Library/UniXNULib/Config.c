@@ -1376,6 +1376,7 @@ ApplyRoot (
   TOML_NODE    *Item;
   TOML_NODE    *Acpi;
   TOML_NODE    *Default;
+  TOML_NODE    *Fallback;
   CONST CHAR8  *Console;
   CONST CHAR8  *Layout;
   CONST CHAR8  *Theme;
@@ -1387,6 +1388,8 @@ ApplyRoot (
 
   Boot                    = TomlGet (Root, "boot");
   Config->Timeout         = (INTN)TomlGetInteger (Boot, "timeout", 5);
+  Config->FallbackIndex   = MAX_UINTN;
+  Config->MaxFailures     = (UINTN)MAX (0, MIN (15, TomlGetInteger (Boot, "max_failures", 0)));
   Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
   Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
   Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);
@@ -1501,6 +1504,22 @@ ApplyRoot (
     }
   } else if ((Default != NULL) && (Default->Type == TomlInteger) && ((UINTN)Default->Integer < Config->EntryCount)) {
     Config->DefaultIndex = (UINTN)Default->Integer;
+  }
+
+  Fallback = TomlGet (Boot, "fallback");
+  if ((Fallback != NULL) && (Fallback->Type == TomlString)) {
+    for (Index = 0; Index < Config->EntryCount; Index++) {
+      if ((Config->Entries[Index].Id != NULL) && (AsciiStrCmp (Config->Entries[Index].Id, Fallback->String) == 0)) {
+        Config->FallbackIndex = Index;
+        break;
+      }
+    }
+
+    if (Index == Config->EntryCount) {
+      ConfigError (Config, "fallback entry '%a' not found", Fallback->String);
+    }
+  } else if ((Fallback != NULL) && (Fallback->Type == TomlInteger) && ((UINTN)Fallback->Integer < Config->EntryCount)) {
+    Config->FallbackIndex = (UINTN)Fallback->Integer;
   }
 }
 

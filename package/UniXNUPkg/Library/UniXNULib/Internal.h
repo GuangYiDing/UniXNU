@@ -264,6 +264,11 @@ typedef struct {
   //
   INTN           Timeout;          ///< Seconds; <0 waits for input; 0 boots at once.
   UINTN          DefaultIndex;
+  UINTN          FallbackIndex;    ///< Boot Guard fallback entry index (MAX_UINTN = none).
+  UINTN          MaxFailures;      ///< Consecutive unconfirmed boots before fallback (0 = off).
+  BOOLEAN        BootGuardAvailable;
+  BOOLEAN        BootGuardTripped;
+  UINT8          BootGuardFailCount;
   UINTN          RotateSeconds;    ///< Idle highlight rotation step, 0 = off.
   UINTN          FallbackTimeout;  ///< Used when Timeout < 0 and no input exists.
   BOOLEAN        ConnectAll;       ///< ConnectController all handles after drivers.
@@ -312,6 +317,21 @@ VOID
 UniXNUConfigLoad (
   IN  EFI_HANDLE  ImageHandle,
   OUT UNIXNU_CONFIG   *Config
+  );
+
+// ---------------------------------------------------------------------------
+// Dual-Slot Boot Guard (BootGuard.c)
+// ---------------------------------------------------------------------------
+
+VOID
+UniXNUBootGuardPrepare (
+  IN OUT UNIXNU_CONFIG  *Config
+  );
+
+VOID
+UniXNUBootGuardOnLaunch (
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          EntryIndex
   );
 
 // ---------------------------------------------------------------------------
