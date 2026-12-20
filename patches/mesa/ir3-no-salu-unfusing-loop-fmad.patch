@@ -1,0 +1,284 @@
+diff --git a/src/freedreno/ir3/ir3_context.c b/src/freedreno/ir3/ir3_context.c
+index 1d6acf2..b7432c4 100644
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -21,6 +21,270 @@ should_lower_undef(nir_undef_instr *undef)
+    return undef->def.bit_size == 1;
+ }
+ 
++static bool
++block_in_preamble(nir_block *block)
++{
++   for (nir_cf_node *node = block->cf_node.parent; node; node = node->parent) {
++      if (node->type != nir_cf_node_if)
++         continue;
++      nir_if *nif = nir_cf_node_as_if(node);
++      nir_instr *cond = nir_def_instr(nif->condition.ssa);
++      if (cond->type == nir_instr_type_intrinsic &&
++          nir_instr_as_intrinsic(cond)->intrinsic ==
++             nir_intrinsic_preamble_start_ir3) {
++         return true;
++      }
++   }
++   return false;
++}
++
++static bool
++block_in_loop(nir_block *block)
++{
++   for (nir_cf_node *node = block->cf_node.parent; node; node = node->parent) {
++      if (node->type == nir_cf_node_loop)
++         return true;
++   }
++   return false;
++}
++
++static bool
++mark_cf_list_phis_divergent(struct exec_list *cf_list)
++{
++   bool changed = false;
++   foreach_list_typed (nir_cf_node, node, node, cf_list) {
++      if (node->type == nir_cf_node_block) {
++         nir_block *block = nir_cf_node_as_block(node);
++         nir_foreach_phi (phi, block) {
++            if (!phi->def.divergent) {
++               phi->def.divergent = true;
++               changed = true;
++            }
++         }
++      } else if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         changed |= mark_cf_list_phis_divergent(&nif->then_list);
++         changed |= mark_cf_list_phis_divergent(&nif->else_list);
++      } else if (node->type == nir_cf_node_loop) {
++         nir_loop *loop = nir_cf_node_as_loop(node);
++         changed |= mark_cf_list_phis_divergent(&loop->body);
++         changed |= mark_cf_list_phis_divergent(&loop->continue_list);
++      }
++   }
++   return changed;
++}
++
++static bool
++block_has_jump(nir_block *block)
++{
++   nir_instr *last = nir_block_last_instr(block);
++   return last && last->type == nir_instr_type_jump;
++}
++
++static bool
++cf_list_has_jump(struct exec_list *cf_list)
++{
++   foreach_list_typed (nir_cf_node, node, node, cf_list) {
++      if (node->type == nir_cf_node_block) {
++         if (block_has_jump(nir_cf_node_as_block(node)))
++            return true;
++      } else if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         if (cf_list_has_jump(&nif->then_list) ||
++             cf_list_has_jump(&nif->else_list))
++            return true;
++      } else if (node->type == nir_cf_node_loop) {
++         nir_loop *loop = nir_cf_node_as_loop(node);
++         if (cf_list_has_jump(&loop->body) ||
++             cf_list_has_jump(&loop->continue_list))
++            return true;
++      }
++   }
++   return false;
++}
++
++static bool
++mark_if_control_divergence(nir_if *nif)
++{
++   bool changed = false;
++   if (!nif->condition.ssa->divergent)
++      return false;
++
++   /* Merge block phis after a divergent if are control-dependent divergent. */
++   nir_block *after = nir_cf_node_cf_tree_next(&nif->cf_node);
++   if (after) {
++      nir_foreach_phi (phi, after) {
++         if (!phi->def.divergent) {
++            phi->def.divergent = true;
++            changed = true;
++         }
++      }
++   }
++
++   /* If the divergent if contains break/continue/return, mark enclosing loop
++    * phis and post-loop exit phis divergent as well.
++    */
++   if (cf_list_has_jump(&nif->then_list) || cf_list_has_jump(&nif->else_list)) {
++      for (nir_cf_node *p = nif->cf_node.parent; p; p = p->parent) {
++         if (p->type == nir_cf_node_loop) {
++            nir_loop *loop = nir_cf_node_as_loop(p);
++            changed |= mark_cf_list_phis_divergent(&loop->body);
++            changed |= mark_cf_list_phis_divergent(&loop->continue_list);
++            nir_block *loop_after = nir_cf_node_cf_tree_next(&loop->cf_node);
++            if (loop_after) {
++               nir_foreach_phi (phi, loop_after) {
++                  if (!phi->def.divergent) {
++                     phi->def.divergent = true;
++                     changed = true;
++                  }
++               }
++            }
++         }
++      }
++   }
++   return changed;
++}
++
++static bool
++propagate_cf_control_divergence(struct exec_list *cf_list)
++{
++   bool changed = false;
++   foreach_list_typed (nir_cf_node, node, node, cf_list) {
++      if (node->type == nir_cf_node_if) {
++         nir_if *nif = nir_cf_node_as_if(node);
++         nir_instr *cond = nir_def_instr(nif->condition.ssa);
++         if (cond->type == nir_instr_type_intrinsic &&
++             nir_instr_as_intrinsic(cond)->intrinsic ==
++                nir_intrinsic_preamble_start_ir3) {
++            continue;
++         }
++         changed |= mark_if_control_divergence(nif);
++         changed |= propagate_cf_control_divergence(&nif->then_list);
++         changed |= propagate_cf_control_divergence(&nif->else_list);
++      } else if (node->type == nir_cf_node_loop) {
++         nir_loop *loop = nir_cf_node_as_loop(node);
++         changed |= propagate_cf_control_divergence(&loop->body);
++         changed |= propagate_cf_control_divergence(&loop->continue_list);
++      }
++   }
++   return changed;
++}
++
++static bool
++intrinsic_is_uniform_producing(nir_intrinsic_op op)
++{
++   switch (op) {
++   case nir_intrinsic_read_first_invocation:
++   case nir_intrinsic_read_invocation:
++   case nir_intrinsic_read_invocation_cond_ir3:
++   case nir_intrinsic_brcst_active_ir3:
++   case nir_intrinsic_vote_any:
++   case nir_intrinsic_vote_all:
++   case nir_intrinsic_vote_feq:
++   case nir_intrinsic_vote_ieq:
++   case nir_intrinsic_ballot:
++   case nir_intrinsic_ballot_relaxed:
++   case nir_intrinsic_reduce:
++   case nir_intrinsic_elect:
++   case nir_intrinsic_elect_any_ir3:
++   case nir_intrinsic_preamble_start_ir3:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* On scalar-ALU Adreno GPUs (a6xx+/a7xx/a8xx), ir3 expands uniform nir_op_fmad
++ * into two 1-wide SALU ops (mul.f + add.f) so shader preambles can stay in
++ * earlypreamble. Outside preambles inside loops, that serializes wave-uniform
++ * FMA accumulators onto the 1-wide SALU instead of executing native vector
++ * mad.f32/mad.f16 on the 128-wide VALU. Mark loop-body non-preamble fmad/ffma
++ * defs divergent and propagate full data + control divergence to fixpoint so
++ * emit_alu(), emit_phi(), emit_intrinsic_*(), and emit_if() stay mutually
++ * consistent for ir3_validate.
++ */
++static void
++ir3_mark_loop_fmad_divergent(nir_shader *s)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   bool changed = false;
++
++   nir_foreach_block (block, impl) {
++      if (block_in_preamble(block) || !block_in_loop(block))
++         continue;
++      nir_foreach_instr (instr, block) {
++         if (instr->type != nir_instr_type_alu)
++            continue;
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         if ((alu->op == nir_op_fmad || alu->op == nir_op_ffma) &&
++             !alu->def.divergent) {
++            alu->def.divergent = true;
++            changed = true;
++         }
++      }
++   }
++
++   while (changed) {
++      changed = false;
++      nir_foreach_block (block, impl) {
++         if (block_in_preamble(block))
++            continue;
++         nir_foreach_instr (instr, block) {
++            if (instr->type == nir_instr_type_phi) {
++               nir_phi_instr *phi = nir_instr_as_phi(instr);
++               if (phi->def.divergent)
++                  continue;
++               nir_foreach_phi_src (src, phi) {
++                  if (src->src.ssa->divergent) {
++                     phi->def.divergent = true;
++                     changed = true;
++                     break;
++                  }
++               }
++            } else if (instr->type == nir_instr_type_alu) {
++               nir_alu_instr *alu = nir_instr_as_alu(instr);
++               if (alu->def.divergent)
++                  continue;
++               const nir_op_info *info = &nir_op_infos[alu->op];
++               for (unsigned i = 0; i < info->num_inputs; i++) {
++                  if (alu->src[i].src.ssa->divergent) {
++                     alu->def.divergent = true;
++                     changed = true;
++                     break;
++                  }
++               }
++            } else if (instr->type == nir_instr_type_tex) {
++               nir_tex_instr *tex = nir_instr_as_tex(instr);
++               if (tex->def.divergent)
++                  continue;
++               for (unsigned i = 0; i < tex->num_srcs; i++) {
++                  if (tex->src[i].src.ssa->divergent) {
++                     tex->def.divergent = true;
++                     changed = true;
++                     break;
++                  }
++               }
++            } else if (instr->type == nir_instr_type_intrinsic) {
++               nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++               if (!nir_intrinsic_infos[intr->intrinsic].has_dest ||
++                   intr->def.divergent ||
++                   intrinsic_is_uniform_producing(intr->intrinsic))
++                  continue;
++               for (unsigned i = 0;
++                    i < nir_intrinsic_infos[intr->intrinsic].num_srcs; i++) {
++                  if (intr->src[i].ssa->divergent) {
++                     intr->def.divergent = true;
++                     changed = true;
++                     break;
++                  }
++               }
++            }
++         }
++      }
++      changed |= propagate_cf_control_divergence(&impl->body);
++   }
++}
++
+ struct ir3_context *
+ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+                  struct ir3_shader_variant *so)
+@@ -155,6 +419,8 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+     * correctly marked.
+     */
+    nir_divergence_analysis(ctx->s);
++   if (ctx->compiler->info->props.has_scalar_alu)
++      ir3_mark_loop_fmad_divergent(ctx->s);
+ 
+    /* Super crude heuristic to limit # of tex prefetch in small
+     * shaders.  This completely ignores loops.. but that's really
