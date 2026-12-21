@@ -49,6 +49,8 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
     '0096-consumer-worker-start.patch',
     '0097-adreno-simd-matrix-emulated-tier.patch',
     '0098-adreno-sandbox-metal-cache.patch',
+    '0099-runtime-depth-stencil-attachment-read.patch',
+    '0100-air-optional-mtlb-extended-header.patch',
 ]]
 
 
