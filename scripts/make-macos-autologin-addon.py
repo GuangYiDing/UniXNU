@@ -39,8 +39,7 @@ if [ -s "$base/authorized-key" ]; then
     /bin/launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null || :
     /bin/echo "Remote login configured for $user (uid=$uid)"
 fi
-/usr/bin/pmset -a displaysleep 0 sleep 0 || /usr/bin/logger -t UniXNUAutoLogin 'pmset failed'
-/usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 || /usr/bin/logger -t UniXNUAutoLogin 'Screensaver preference failed'
+/usr/bin/pmset -a sleep 0 || /usr/bin/logger -t UniXNUAutoLogin 'pmset failed'
 changed=0
 if ! /usr/bin/cmp -s "$base/kcpassword" /private/etc/kcpassword; then
     /usr/bin/install -o root -g wheel -m 600 "$base/kcpassword" /private/etc/kcpassword
