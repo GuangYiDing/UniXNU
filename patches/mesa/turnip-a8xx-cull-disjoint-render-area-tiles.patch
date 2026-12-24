@@ -1,0 +1,192 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index bd3833f..da121d8 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3212,6 +3212,7 @@ tu_renderpass_begin(struct tu_cmd_buffer *cmd)
+                  MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE);
+    }
+ 
++   cmd->state.rp.has_conditional_rendering |= cmd->state.predication_active;
+    cmd->state.fdm_enabled = cmd->state.pass->has_fdm;
+ 
+    cmd->state.fdm_subsampled = false;
+@@ -4006,6 +4007,55 @@ tu_emit_subsampled(struct tu_cmd_buffer *cmd,
+    free(dst);
+ }
+ 
++template <chip CHIP>
++static bool
++tu_can_cull_render_area_tiles(struct tu_cmd_buffer *cmd, bool has_fdm)
++{
++   const auto &state = cmd->state;
++   const auto &rp = state.rp;
++   const auto &pass = *state.pass;
++   const auto &fb = *state.framebuffer;
++   const auto &area = state.render_areas[0];
++
++   /* A standalone secondary may be recorded before its caller's query or
++    * conditional rendering state is known.
++    */
++   if (CHIP != A8XX || cmd->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
++       has_fdm || pass.has_fdm || state.fdm_subsampled ||
++       state.per_layer_render_area || pass.num_views ||
++       pass.subpass_count != 1 || fb.layers != 1 ||
++       rp.has_suspend_resume || rp.xfb_used || rp.has_tess ||
++       rp.has_queries || state.active_queries ||
++       rp.has_conditional_rendering || state.predication_active)
++      return false;
++
++   if (!area.extent.width || !area.extent.height ||
++       area.offset.x < 0 || area.offset.y < 0 ||
++       fb.width > MAX_VIEWPORT_SIZE || fb.height > MAX_VIEWPORT_SIZE ||
++       uint64_t(area.offset.x) + area.extent.width > fb.width ||
++       uint64_t(area.offset.y) + area.extent.height > fb.height)
++      return false;
++
++   const auto &subpass = pass.subpasses[0];
++   if (subpass.samples != VK_SAMPLE_COUNT_1_BIT || subpass.custom_resolve ||
++       subpass.unresolve_count ||
++       subpass.depth_stencil_attachment.attachment != VK_ATTACHMENT_UNUSED)
++      return false;
++
++   for (uint32_t i = 0; i < pass.attachment_count; i++) {
++      if (pass.attachments[i].samples != VK_SAMPLE_COUNT_1_BIT ||
++          vk_format_is_depth_or_stencil(pass.attachments[i].format))
++         return false;
++   }
++
++   for (uint32_t i = 0; i < subpass.resolve_count; i++) {
++      if (subpass.resolve_attachments[i].attachment != VK_ATTACHMENT_UNUSED)
++         return false;
++   }
++
++   return use_hw_binning(cmd);
++}
++
+ template <chip CHIP>
+ static void
+ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+@@ -4041,6 +4091,8 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+    if (has_fdm)
+       tiles = tu_calc_tile_config(cmd, vsc, fdm, fdm_offsets);
+ 
++   const bool cull_disjoint_tiles = tu_can_cull_render_area_tiles<CHIP>(cmd, has_fdm);
++
+    /* Create gmem stores now (at EndRenderPass time)) because they needed to
+     * know whether to allow their conditional execution, which was tied to a
+     * state that was known only at the end of the renderpass.  They will be
+@@ -4093,6 +4145,11 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+                      continue;
+                } else {
+                   tu_calc_bin_visibility(cmd, tile, fdm_offsets);
++                  /* Rendering must stay within renderArea. Skip only
++                   * tile replay after the pass-wide binning commands.
++                   */
++                  if (cull_disjoint_tiles && !tile->visible_views)
++                     continue;
+                   tu_identity_frag_area(cmd, tile);
+                }
+ 
+@@ -6974,6 +7031,9 @@ tu_render_pass_state_merge(struct tu_render_pass_state *dst,
+ {
+    dst->xfb_used |= src->xfb_used;
+    dst->has_tess |= src->has_tess;
++   dst->has_queries |= src->has_queries;
++   dst->has_conditional_rendering |= src->has_conditional_rendering;
++   dst->has_suspend_resume |= src->has_suspend_resume;
+    dst->has_prim_generated_query_in_rp |= src->has_prim_generated_query_in_rp;
+    dst->has_vtx_stats_query_in_rp |= src->has_vtx_stats_query_in_rp;
+    dst->has_zpass_done_sample_count_write_in_rp |= src->has_zpass_done_sample_count_write_in_rp;
+@@ -8080,6 +8140,7 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    bool suspending = pRenderingInfo->flags & VK_RENDERING_SUSPENDING_BIT;
+    cmd->state.suspending = suspending;
+    cmd->state.resuming = resuming;
++   cmd->state.rp.has_suspend_resume |= suspending || resuming;
+ 
+    if (!resuming && cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
+@@ -11139,6 +11200,8 @@ tu_CmdBeginConditionalRenderingEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+ 
+    cmd->state.predication_active = true;
++   if (cmd->state.pass)
++      cmd->state.rp.has_conditional_rendering = true;
+ 
+    struct tu_cs *cs = cmd->state.pass ? &cmd->draw_cs : &cmd->cs;
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index cef939a..89d1c0f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -309,6 +309,9 @@ struct tu_render_pass_state
+ {
+    bool xfb_used;
+    bool has_tess;
++   bool has_queries;
++   bool has_conditional_rendering;
++   bool has_suspend_resume;
+    bool has_prim_generated_query_in_rp;
+    bool has_vtx_stats_query_in_rp;
+    bool has_zpass_done_sample_count_write_in_rp;
+@@ -619,6 +622,7 @@ struct tu_cmd_state
+    bool xfb_query_running_before_rp;
+ 
+    bool occlusion_query_may_be_running;
++   uint32_t active_queries;
+ 
+    bool trace_draws_enabled;
+    enum tu_pipeline_type trace_draws_pipeline_type;
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 7c30e65..c3cdd4a 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1429,6 +1429,10 @@ tu_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+    assert(query < pool->size);
+ 
++   cmdbuf->state.active_queries++;
++   if (cmdbuf->state.pass)
++      cmdbuf->state.rp.has_queries = true;
++
+    switch (pool->vk.query_type) {
+    case VK_QUERY_TYPE_OCCLUSION:
+       /* In freedreno, there is no implementation difference between
+@@ -2042,6 +2046,9 @@ tu_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+    assert(query < pool->size);
+ 
++   if (cmdbuf->state.active_queries)
++      cmdbuf->state.active_queries--;
++
+    switch (pool->vk.query_type) {
+    case VK_QUERY_TYPE_OCCLUSION:
+       emit_end_occlusion_query<CHIP>(cmdbuf, pool, query);
+@@ -2083,6 +2090,9 @@ tu_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+ 
++   if (cmd->state.pass)
++      cmd->state.rp.has_queries = true;
++
+    /* Inside a render pass, just write the timestamp multiple times so that
+     * the user gets the last one if we use GMEM. There isn't really much
+     * better we can do, and this seems to be what the blob does too.
+diff --git a/src/freedreno/vulkan/tu_tile_config.cc b/src/freedreno/vulkan/tu_tile_config.cc
+index 3000dee..091f9cf 100644
+--- a/src/freedreno/vulkan/tu_tile_config.cc
++++ b/src/freedreno/vulkan/tu_tile_config.cc
+@@ -196,10 +196,10 @@ tu_calc_frag_area(struct tu_cmd_buffer *cmd,
+ static bool
+ rects_intersect(VkRect2D a, VkRect2D b)
+ {
+-   return a.offset.x < b.offset.x + (int32_t)b.extent.width &&
+-          b.offset.x < a.offset.x + (int32_t)a.extent.width &&
+-          a.offset.y < b.offset.y + (int32_t)b.extent.height &&
+-          b.offset.y < a.offset.y + (int32_t)a.extent.height;
++   return a.offset.x < b.offset.x + static_cast<int64_t>(b.extent.width) &&
++          b.offset.x < a.offset.x + static_cast<int64_t>(a.extent.width) &&
++          a.offset.y < b.offset.y + static_cast<int64_t>(b.extent.height) &&
++          b.offset.y < a.offset.y + static_cast<int64_t>(a.extent.height);
+ }
+ 
+ /* Use the render area(s) to figure out which views of the bin are visible.

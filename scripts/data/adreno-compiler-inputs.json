@@ -81,7 +81,11 @@
     "patches/mesa/turnip-m49-r21-and-abi-fixes.patch",
     "patches/mesa/mesa-darwin-os-misc-sysctl.patch",
     "patches/mesa/turnip-darwin-fence-watcher-qos.patch",
-    "patches/mesa/ir3-no-salu-unfusing-loop-fmad.patch"
+    "patches/mesa/ir3-no-salu-unfusing-loop-fmad.patch",
+    "patches/mesa/turnip-darwin-lazy-pipeline-cache.patch",
+    "patches/mesa/turnip-autotune-gmem-small-msaa-transient.patch",
+    "patches/mesa/turnip-a8xx-cull-disjoint-render-area-tiles.patch",
+    "patches/mesa/turnip-darwin-bo-cache-va-and-unlocked-evict.patch"
   ],
   "integer_fma_reference": {
     "repository": "https://github.com/ucb-bar/berkeley-softfloat-3",
