@@ -1,0 +1,22 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 0a76094..3177449 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1875,7 +1875,17 @@ tu_physical_device_init(struct tu_physical_device *device,
+    mesa_bytes_to_hex(buf, device->cache_uuid, VK_UUID_SIZE);
+    device->vk.disk_cache = disk_cache_create(device->name, buf, 0);
+ 
++#ifdef TU_HAS_DARWIN
++   /* Defer VkPipelineCache shader deserialization until lookup so seeding the
++    * shared system cache blob does not eagerly upload every cached shader into
++    * wired pipeline_suballoc/pvtmem BOs in idle clients (Issue #85). */
++   device->vk.pipeline_cache_import_ops =
++      debug_get_bool_option("TU_DARWIN_EAGER_PIPELINE_CACHE", false)
++         ? cache_import_ops
++         : NULL;
++#else
+    device->vk.pipeline_cache_import_ops = cache_import_ops;
++#endif
+ 
+    /* gen8 and onwards must use kernel UAPI for perfcntr management */
+    device->is_perf_cntr_selectable &= (device->info->chip <= 7);

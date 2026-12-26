@@ -1,0 +1,91 @@
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index 1beeb97..2028739 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -827,8 +827,24 @@ tu_autotune::rp_key::rp_key(const struct tu_render_pass *pass,
+       *ptr++ = framebuffer->layers;
+ 
+       for (unsigned i = 0; i < pass->attachment_count; i++) {
++         const struct tu_image_view *iview = cmd->state.attachments[i];
++         const struct tu_image *img = iview->image;
++         uint64_t att_key;
++         if (!(img->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) &&
++             img->mem && img->mem->lazy) {
++            /* Lazy/transient attachments get a fresh VA when recreated across frames;
++             * normalize by (format, width, height) with bit 63 set so recreated transient
++             * attachments share one rp_history instead of cold-missing every frame. */
++            att_key = (1ull << 63) |
++                      ((uint64_t)(uint32_t)img->vk.format << 32) |
++                      ((uint64_t)(img->vk.extent.width & 0xffffu) << 16) |
++                      (uint64_t)(img->vk.extent.height & 0xffffu);
++         } else {
++            att_key = img->iova + iview->view.offset;
++         }
++
+          packed_att_properties props = {
+-            .iova = cmd->state.attachments[i]->image->iova + cmd->state.attachments[i]->view.offset,
++            .iova = att_key,
+             .load = pass->attachments[i].load,
+             .store = pass->attachments[i].store,
+             .load_stencil = pass->attachments[i].load_stencil,
+@@ -1777,6 +1793,16 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+    if (pass->has_fdm)
+       return render_mode::GMEM;
+ 
++   /* A multisampled attachment that is not stored (resolved, as Metal's memoryless
++    * multisample targets and MultisampleResolve store action are, or discarded MSAA
++    * depth) keeps its samples in tile memory in GMEM instead of streaming every sample
++    * to DRAM and reading them back to resolve in SYSMEM. */
++   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++      const struct tu_render_pass_attachment *att = &pass->attachments[i];
++      if (att->samples > 1 && !att->store && !att->store_stencil)
++         return render_mode::GMEM;
++   }
++
+    /* M4.7 P0-3b: trivial single-color 1-sample non-DS LOAD+STORE pass with <= 1 draw
+     * always pays >= 2x full-surface bandwidth in GMEM vs <= 1x in SYSMEM. Return SYSMEM
+     * immediately without rp_key hashing or history lookup unless PREFER_GMEM/PREEMPT_OPTIMIZE. */
+@@ -1819,7 +1845,19 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+     *
+     * Note: If we detect a small RP to be latency sensitive, we enable the autotuner for it anyway.
+     */
++   /* Let small passes (1..4 draws) enter bandwidth_algo when their static per-pixel bandwidth can
++    * beat GMEM at 1x per-draw coverage (matching bandwidth_algo::get_optimal_mode()'s inequality),
++    * e.g. CLEAR+draw, blended multi-draw, framebuffer-fetch, or unstored depth/stencil passes.
++    * Single-draw unblended DONT_CARE->STORE overwrites and single-draw LOAD->STORE blends fail
++    * this test and stay on SYSMEM with zero autotune query overhead. */
++   const bool small_rp_may_prefer_gmem =
++      rp_state->drawcall_count > 0 &&
++      (static_cast<uint64_t>(pass->sysmem_bandwidth_per_pixel) +
++       rp_state->drawcall_bandwidth_per_sample_sum) * 10 >
++      static_cast<uint64_t>(pass->gmem_bandwidth_per_pixel) * 11 +
++      rp_state->drawcall_bandwidth_per_sample_sum;
+    bool ignore_small_rp = !config.test(mod_flag::TUNE_SMALL) && rp_state->drawcall_count < 5 &&
++                          !small_rp_may_prefer_gmem &&
+                           (!latency_info || !latency_info->seen_latency_spike);
+ 
+    if (!enabled || simultaneous_use || ignore_small_rp)
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 5527b29..bd3833f 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9285,6 +9285,19 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments(cmd);
+ 
++   /* Account for Metal framebuffer fetch (input attachments reading colour
++    * attachments) in SYSMEM bandwidth just like blending destination reads,
++    * so autotune weighs glass/backdrop/vibrancy passes accurately. */
++   {
++      const struct tu_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
++      if ((fs && fs->fs.dynamic_input_attachments_used) ||
++          (fs && fs->variant && fs->variant->num_samp > 0 &&
++           cmd->state.subpass && cmd->state.subpass->input_count)) {
++         rp->drawcall_bandwidth_per_sample_sum +=
++            cmd->state.bandwidth.color_bandwidth_per_sample;
++      }
++   }
++
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+ 
+   if (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
