@@ -51,6 +51,8 @@ PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [
     '0098-adreno-sandbox-metal-cache.patch',
     '0099-runtime-depth-stencil-attachment-read.patch',
     '0100-air-optional-mtlb-extended-header.patch',
+    '0101-air-split-pointer-struct-allocas.patch',
+    '0102-arith-bfloat-to-bool-convert.patch',
 ]]
 
 
