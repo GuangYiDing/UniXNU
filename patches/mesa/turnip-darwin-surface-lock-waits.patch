@@ -1,0 +1,41 @@
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -1482,6 +1482,37 @@ tu_darwin_query_surface_gen(uint64_t raw_memory)
+    return kr == KERN_SUCCESS ? rep.gen : 0;
+ }
+ 
++static constexpr uint32_t kNativeAdrenoParamsSurfaceLockWaits = 1u << 24;
++
++extern "C" __attribute__((visibility("default"))) uint32_t tu_darwin_supports_surface_lock_waits(void);
++extern "C" __attribute__((visibility("default"))) uint32_t
++tu_darwin_supports_surface_lock_waits(void)
++{
++   return (dw.conn &&
++           (dw.params.flags & NativeAdrenoParamsSubmitManifest) &&
++           (dw.params.flags & kNativeAdrenoParamsSurfaceLockWaits))
++          ? 1u : 0u;
++}
++
++extern "C" __attribute__((visibility("default"))) uint32_t tu_darwin_bo_set_surface_id(uint64_t raw_memory, uint32_t surface_id);
++extern "C" __attribute__((visibility("default"))) uint32_t
++tu_darwin_bo_set_surface_id(uint64_t raw_memory, uint32_t surface_id)
++{
++   if (!raw_memory || !surface_id || !dw.conn)
++      return 0u;
++   VK_FROM_HANDLE(tu_device_memory, mem, (VkDeviceMemory)(uintptr_t)raw_memory);
++   if (!mem || !mem->bo || !mem->bo->darwin_handle)
++      return 0u;
++   NativeAdrenoAbiMetadata req = { .handle = mem->bo->darwin_handle, .bytes = 12u };
++   static const char kTag[8] = { 'I', 'O', 'S', 'u', 'r', 'f', 'I', 'D' };
++   memcpy(req.text, kTag, 8);
++   req.text[8]  = (char)(surface_id & 0xffu);
++   req.text[9]  = (char)((surface_id >> 8) & 0xffu);
++   req.text[10] = (char)((surface_id >> 16) & 0xffu);
++   req.text[11] = (char)((surface_id >> 24) & 0xffu);
++   return dw_call(NativeAdrenoMethodSetMetadata, &req, sizeof(req), NULL, 0) == KERN_SUCCESS ? 1u : 0u;
++}
++
+ /* Submissions that took more than one kernel submission: [0] such submissions, [1] cuts made where a command buffer begins, [2] cuts
+  * made inside a command stream (no command buffer began within reach), [3] the most indirect buffers one submission had.
+  */
