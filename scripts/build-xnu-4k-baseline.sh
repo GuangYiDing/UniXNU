@@ -35,13 +35,57 @@ if [ ! -d .cache/xnu-work/.git ]; then
   git clone --shared refer/xnu .cache/xnu-work
 fi
 if [ ! -x .cache/fakeroot/usr/local/libexec/availability.pl ]; then
-  if [ ! -d refer/AvailabilityVersions/.git ]; then
-    git clone --depth 1 --branch "$AVAILABILITY_TAG" https://github.com/apple-oss-distributions/AvailabilityVersions.git refer/AvailabilityVersions
+  availability_src=$ROOT/refer/AvailabilityVersions
+  availability_obj=$ROOT/build/availability
+  availability_sym=$ROOT/build/availability
+  availability_dst=$ROOT/.cache/fakeroot
+  if [ ! -d "$availability_src/.git" ]; then
+    git clone --depth 1 --branch "$AVAILABILITY_TAG" \
+      https://github.com/apple-oss-distributions/AvailabilityVersions.git "$availability_src"
   fi
-  mkdir -p .cache/fakeroot
-  make -C refer/AvailabilityVersions install -j"${JOBS:-4}" \
-    OBJROOT="$ROOT/build/availability" SYMROOT="$ROOT/build/availability" \
-    DSTROOT="$ROOT/.cache/fakeroot" CMAKE="$(command -v cmake)" NINJA="$(command -v ninja)"
+  mkdir -p "$availability_dst"
+  availability_cmake=$(command -v cmake)
+  availability_ninja=$(command -v ninja)
+  availability_project=$availability_src
+  availability_build=$availability_obj
+  case "$ROOT:$availability_src:$availability_obj:$availability_sym:$availability_dst:$availability_cmake:$availability_ninja" in
+    *[[:space:]]*)
+      # Upstream CMake expands install-time symlink paths into execute_process; keep the source
+      # untouched and transform only the generated copy so spaced paths retain all header links.
+      availability_project=$ROOT/build/availability-spaced-project
+      availability_build=$ROOT/build/availability-spaced-build
+      mkdir -p "$availability_project"
+      python3 - "$availability_src/CMakeLists.txt" "$availability_project/CMakeLists.txt" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1])
+destination = Path(sys.argv[2])
+original = '  install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${filepath} ${sympath})")'
+replacement = '  install(CODE "file(CREATE_LINK [[${filepath}]] [[${sympath}]] SYMBOLIC)")'
+text = source.read_text()
+count = text.count(original)
+if count != 1:
+    raise SystemExit(
+        f'error: expected exactly one AvailabilityVersions symlink rule in {source}, found {count}'
+    )
+destination.write_text(text.replace(original, replacement))
+PY
+      ;;
+  esac
+  "$availability_cmake" -G Ninja \
+    "-DCMAKE_MAKE_PROGRAM=$availability_ninja" \
+    "-DSRCROOT=$availability_src" \
+    "-DOBJROOT=$availability_obj" \
+    "-DSYMROOT=$availability_sym" \
+    "-DDSTROOT=$availability_dst" \
+    -DDRIVERKIT=0 \
+    -DSYSTEM_PREFIX= \
+    -DCONFIG_EXCLAVEKIT=0 \
+    -DCONFIG_EXCLAVECORE=0 \
+    -DINSTALL_KERNEL_HEADERS=1 \
+    -S "$availability_project" -B "$availability_build"
+  "$availability_ninja" -C "$availability_build" install
 fi
 # Format 2 prepares its ordered patch series through the shared resolver.
 if [ -z "${UNIXNU_PATCH_LIST:-}" ]; then
