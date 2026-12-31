@@ -29,7 +29,9 @@
 
 #define BG_SDAM_PPID           0x071U
 #define BG_SDAM_MEM_SIZE_REG   0x44U
+#define BG_SDAM_PON_REASON_REG 0x48U
 #define BG_SDAM_EXPECTED_SIZE  0x04U
+#define BG_SDAM_ORIENT_OFF     0xB4U
 #define BG_SDAM_CELL_OFF       0xB8U
 
 #define BG_MAGIC               0x47U
@@ -264,6 +266,38 @@ BgSpmiObsRead (
 
       *OutVal = BgMmioRd32 (ObsBase + 0x18ULL);
       return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+BgSpmiWriteByte (
+  IN UINT8  RegOff,
+  IN UINT8  NewVal
+  )
+{
+  UINT32  Idx;
+  UINT32  St;
+  UINT32  Rb;
+
+  if (!mBgSpmi.Ready || (mBgSpmi.ChnBase == 0ULL) || (mBgSpmi.ObsBase == 0ULL)) {
+    return FALSE;
+  }
+
+  BgMmioWr32 (mBgSpmi.ChnBase + 0x10ULL, (UINT32)NewVal);
+  BgMmioWr32 (mBgSpmi.ChnBase + 0x00ULL, ((UINT32)RegOff << 4) | 0U);
+  for (Idx = 0; Idx < 20000U; Idx++) {
+    St = BgMmioRd32 (mBgSpmi.ChnBase + 0x08ULL);
+    if ((St & SPMI_STATUS_DONE) != 0U) {
+      if (St != SPMI_STATUS_DONE) {
+        return FALSE;
+      }
+
+      Rb = 0U;
+      return BgSpmiObsRead (mBgSpmi.ObsBase, RegOff, 1U, &Rb) && ((UINT8)(Rb & 0xFFU) == NewVal);
     }
   }
 
@@ -603,4 +637,119 @@ UniXNUBootGuardOnLaunch (
       UniXNULog ("boot-guard: launching stable (pending=0 tripped=%u cell=0x%08x)", KeepTripped ? 1U : 0U, NewRaw);
     }
   }
+}
+
+BOOLEAN
+UniXNUBootGuardHasSm8845Spmi (
+  IN CONST UNIXNU_CONFIG  *Config
+  )
+{
+  if (Config == NULL) {
+    return FALSE;
+  }
+
+  return BgProbeSpmi (Config->BootGuardPlatform);
+}
+
+BOOLEAN
+UniXNUBootGuardReadRotation (
+  IN  CONST UNIXNU_CONFIG  *Config,
+  OUT UINT8                *OutRot
+  )
+{
+  UINT32  Raw;
+  UINT8   Rot;
+
+  if ((Config == NULL) || (OutRot == NULL)) {
+    return FALSE;
+  }
+
+  if (!BgProbeSpmi (Config->BootGuardPlatform)) {
+    return FALSE;
+  }
+
+  Raw = 0U;
+  if (!BgSpmiObsRead (mBgSpmi.ObsBase, BG_SDAM_ORIENT_OFF, 4U, &Raw)) {
+    UniXNULog ("boot-guard: sdam@71b4 orientation read failed");
+    return FALSE;
+  }
+
+  Rot = 0U;
+  if (picker_orient_unpack (Raw, &Rot) == 0) {
+    if (Raw != 0U) {
+      UniXNULog ("boot-guard: sdam@71b4 foreign cell 0x%08x; ignoring rotation", Raw);
+    }
+
+    return FALSE;
+  }
+
+  *OutRot = Rot;
+  UniXNULog ("boot-guard: persisted display rotation %u deg (sdam@71b4=0x%08x)", (UINT32)Rot * 90U, Raw);
+  return TRUE;
+}
+
+STATIC
+EFI_STATUS
+BgRebootWithReason (
+  IN CONST UNIXNU_CONFIG  *Config,
+  IN UINT8                NewByte,
+  IN CONST CHAR8          *TargetName
+  )
+{
+  UINT32  CurWord;
+  UINT8   CurByte;
+
+  if (Config == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (!BgProbeSpmi (Config->BootGuardPlatform)) {
+    UniXNULog ("boot-guard: %a reboot unsupported (SPMI probe failed)", TargetName);
+    return EFI_UNSUPPORTED;
+  }
+
+  CurWord = 0U;
+  if (!BgSpmiObsRead (mBgSpmi.ObsBase, BG_SDAM_PON_REASON_REG, 1U, &CurWord)) {
+    UniXNULog ("boot-guard: sdam@7148 read failed");
+    return EFI_DEVICE_ERROR;
+  }
+
+  CurByte = (UINT8)(CurWord & 0xFFU);
+  NewByte = (UINT8)((CurByte & 0x01U) | (NewByte & 0xFEU));
+  if (!BgSpmiWriteByte (BG_SDAM_PON_REASON_REG, NewByte)) {
+    UniXNULog ("boot-guard: sdam@7148 write/verify failed (cur=0x%02x want=0x%02x)", (UINT32)CurByte, (UINT32)NewByte);
+    return EFI_DEVICE_ERROR;
+  }
+
+  UniXNULog ("boot-guard: sdam@7148 0x%02x -> 0x%02x; cold resetting to %a", (UINT32)CurByte, (UINT32)NewByte, TargetName);
+  gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+
+  //
+  // ResetSystem should not return; best-effort restore original sdam@7148 byte.
+  //
+  if (NewByte != CurByte) {
+    if (BgSpmiWriteByte (BG_SDAM_PON_REASON_REG, CurByte)) {
+      UniXNULog ("boot-guard: cold reset returned; restored sdam@7148 to 0x%02x", (UINT32)CurByte);
+    } else {
+      UniXNULog ("boot-guard: cold reset returned; failed to restore sdam@7148 to 0x%02x", (UINT32)CurByte);
+    }
+  }
+
+  return EFI_DEVICE_ERROR;
+}
+
+EFI_STATUS
+UniXNUBootGuardRebootFastboot (
+  IN CONST UNIXNU_CONFIG  *Config
+  )
+{
+  return BgRebootWithReason (Config, picker_spmi_fastboot_byte (0U), "GBL Fastboot");
+}
+
+EFI_STATUS
+UniXNUBootGuardRebootAndroid (
+  IN CONST UNIXNU_CONFIG  *Config
+  )
+{
+  return BgRebootWithReason (Config, picker_spmi_android_byte (0U), "Stock Android");
 }

@@ -21,12 +21,14 @@
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Protocol/GraphicsOutput.h>
+#include <Protocol/AbsolutePointer.h>
 #include <Protocol/UniXNUMenuPlugin.h>
 #include <Protocol/UniXNULoader.h>
 #include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/SimpleTextOut.h>
+#include "PickerLogic.h"
 
 #define UNIXNU_VERSION_STRING  "0.1.0"
 
@@ -203,7 +205,9 @@ typedef enum {
   UniXNUActionReset,
   UniXNUActionShutdown,
   UniXNUActionExit,
-  UniXNUActionTools
+  UniXNUActionTools,
+  UniXNUActionFastboot,
+  UniXNUActionAndroid
 } UNIXNU_ACTION;
 
 typedef struct {
@@ -248,13 +252,28 @@ typedef enum {
 } UNIXNU_LAYOUT;
 
 //
-// [ui] theme: default (upstream UniXNU boot menu) or oc-like (TUI card with
-// pixel wordmark and Silkscreen/Fusion Pixel/Spleen bitmap fonts).
+// [ui] theme: default (upstream UniXNU boot menu), oc-like (TUI card with
+// pixel wordmark and bitmap fonts), or picker (dark-minimalist bilingual
+// graphical boot picker with rounded cards and icon toolbar).
 //
 typedef enum {
   UniXNUThemeDefault,
-  UniXNUThemeOcLike
+  UniXNUThemeOcLike,
+  UniXNUThemePicker
 } UNIXNU_THEME;
+
+typedef enum {
+  UniXNULangEn = 0,
+  UniXNULangZh = 1
+} UNIXNU_LANG;
+
+typedef enum {
+  UniXNURotateAuto = 0,
+  UniXNURotate0    = 1,
+  UniXNURotate90   = 2,
+  UniXNURotate180  = 3,
+  UniXNURotate270  = 4
+} UNIXNU_ROTATE;
 
 #define UNIXNU_PORTRAIT_BELOW_DEFAULT  800   ///< width/height in thousandths.
 
@@ -283,6 +302,9 @@ typedef struct {
   UNIXNU_LAYOUT      Layout;
   UINTN          PortraitBelow;    ///< Auto threshold, width/height in thousandths.
   UNIXNU_THEME       Theme;
+  UNIXNU_LANG        Lang;
+  UNIXNU_ROTATE      Rotate;
+  BOOLEAN            QuietBoot;    ///< Silence ConOut/StdErr during driver load & XNU handoff in picker theme.
   //
   // Injection, after kits are merged in.
   //
@@ -333,6 +355,27 @@ VOID
 UniXNUBootGuardOnLaunch (
   IN UNIXNU_CONFIG  *Config,
   IN UINTN          EntryIndex
+  );
+
+BOOLEAN
+UniXNUBootGuardHasSm8845Spmi (
+  IN CONST UNIXNU_CONFIG  *Config
+  );
+
+BOOLEAN
+UniXNUBootGuardReadRotation (
+  IN  CONST UNIXNU_CONFIG  *Config,
+  OUT UINT8                *OutRot
+  );
+
+EFI_STATUS
+UniXNUBootGuardRebootFastboot (
+  IN CONST UNIXNU_CONFIG  *Config
+  );
+
+EFI_STATUS
+UniXNUBootGuardRebootAndroid (
+  IN CONST UNIXNU_CONFIG  *Config
   );
 
 // ---------------------------------------------------------------------------
@@ -559,11 +602,19 @@ typedef enum {
 typedef struct {
   UNIXNU_UI_MODE                      Mode;
   EFI_GRAPHICS_OUTPUT_PROTOCOL    *Gop;
+  UINT32                          PhysWidth;
+  UINT32                          PhysHeight;
+  UINT8                           Rotation;         ///< 0=0, 1=90, 2=180, 3=270 deg CW.
   UINT32                          Width;
   UINT32                          Height;
   UINTN                           Scale;
   BOOLEAN                         Portrait;         ///< Column layout for a tall panel.
   UNIXNU_THEME                    Theme;
+  UNIXNU_LANG                     Lang;
+  BOOLEAN                         HasTouch;
+  BOOLEAN                         HasInput;
+  BOOLEAN                         PickerReady;
+  PICKER_LAYOUT                   PickerLayout;
   UINTN                           Margin;           ///< Portrait side margin.
   UINTN                           CardTop;          ///< Top of the TUI card surface (oc-like).
   UINTN                           CardHeight;       ///< Portrait entry card height / TUI card height.
@@ -603,6 +654,26 @@ VOID
 UniXNUUiInit (
   IN  UNIXNU_CONFIG  *Config,
   OUT UNIXNU_UI      *Ui
+  );
+
+VOID
+UniXNUUiFillRect (
+  IN UNIXNU_UI                      *Ui,
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color,
+  IN UINTN                          X,
+  IN UINTN                          Y,
+  IN UINTN                          W,
+  IN UINTN                          H
+  );
+
+VOID
+UniXNUUiBlitBuffer (
+  IN UNIXNU_UI                            *Ui,
+  IN CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Pixels,
+  IN UINTN                                X,
+  IN UINTN                                Y,
+  IN UINTN                                W,
+  IN UINTN                                H
   );
 
 VOID
@@ -653,6 +724,99 @@ UniXNUUiOcLikeDrawStatus (
   IN CONST CHAR16   *Text
   );
 
+BOOLEAN
+UniXNUUiPickerInit (
+  IN     UNIXNU_CONFIG  *Config,
+  IN OUT UNIXNU_UI      *Ui
+  );
+
+BOOLEAN
+UniXNUUiPickerPrepare (
+  IN OUT UNIXNU_UI      *Ui,
+  IN     UNIXNU_CONFIG  *Config
+  );
+
+VOID
+UniXNUUiPickerDrawConfirm (
+  IN UNIXNU_UI     *Ui,
+  IN CONST CHAR16  *Prompt,
+  IN CONST CHAR16  *Choice OPTIONAL,
+  IN BOOLEAN       HasChoices
+  );
+
+VOID
+UniXNUUiPickerDrawFrame (
+  IN OUT UNIXNU_UI      *Ui,
+  IN     UNIXNU_CONFIG  *Config
+  );
+
+VOID
+UniXNUUiPickerDrawEntry (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          Index,
+  IN BOOLEAN        Selected
+  );
+
+VOID
+UniXNUUiPickerDrawSlot (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          SlotIndex,
+  IN BOOLEAN        Selected
+  );
+
+VOID
+UniXNUUiPickerDrawStatus (
+  IN UNIXNU_UI      *Ui,
+  IN UINTN          Line,
+  IN CONST CHAR16   *Text
+  );
+
+VOID
+UniXNUUiPickerDrawCountdown (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN INTN           RemainingMs
+  );
+
+VOID
+UniXNUUiPickerToggleLang (
+  IN OUT UNIXNU_UI      *Ui,
+  IN     UNIXNU_CONFIG  *Config
+  );
+
+PICKER_TAP_RESULT
+UniXNUUiPickerHitTest (
+  IN CONST UNIXNU_UI  *Ui,
+  IN INT32            CurrentSlot,
+  IN UINT32           X,
+  IN UINT32           Y
+  );
+
+UINTN
+UniXNUUiPickerSlotCount (
+  IN CONST UNIXNU_UI  *Ui
+  );
+
+UINTN
+UniXNUUiPickerEntryToSlot (
+  IN CONST UNIXNU_UI  *Ui,
+  IN UINTN            EntryIndex
+  );
+
+UINTN
+UniXNUUiPickerSlotToEntry (
+  IN CONST UNIXNU_UI  *Ui,
+  IN UINTN            SlotIndex
+  );
+
+BOOLEAN
+UniXNUUiPickerIsLangSlot (
+  IN CONST UNIXNU_UI  *Ui,
+  IN UINTN            SlotIndex
+  );
+
 VOID
 UniXNULogoRender (
   OUT EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Buffer,
@@ -700,6 +864,25 @@ UniXNUMenuConfirm (
   IN  UNIXNU_UI      *Ui,
   IN  UNIXNU_ENTRY   *Entry,
   OUT UINTN      *Choice
+  );
+
+VOID
+UniXNUMenuForgetTouchDevice (
+  IN EFI_ABSOLUTE_POINTER_PROTOCOL  *Ptr
+  );
+
+// ---------------------------------------------------------------------------
+// Native OPD2515 Goodix GT9966 UEFI touch (Opd2515Touch.c)
+// ---------------------------------------------------------------------------
+
+VOID
+UniXNUOpd2515TouchInit (
+  IN CONST UNIXNU_CONFIG  *Config
+  );
+
+VOID
+UniXNUOpd2515TouchShutdown (
+  VOID
   );
 
 #endif

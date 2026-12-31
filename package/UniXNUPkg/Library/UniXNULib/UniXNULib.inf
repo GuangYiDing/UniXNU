@@ -15,6 +15,9 @@
 
 [Sources]
   Internal.h
+  Opd2515TouchLogic.h
+  PickerAssets.h
+  PickerLogic.h
   Boot.c
   BootGuard.c
   BootRamDisk.c
@@ -26,10 +29,12 @@
   Logo.c
   Main.c
   Menu.c
+  Opd2515Touch.c
   Slice.c
   Toml.c
   Ui.c
   UiOcLike.c
+  UiPicker.c
   Volume.c
 
 [Packages]
@@ -56,6 +61,7 @@
   gUniXNUBlockSliceGuid        ## SOMETIMES_PRODUCES
 
 [Protocols]
+  gEfiAbsolutePointerProtocolGuid   ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
   gEfiAcpiTableProtocolGuid         ## SOMETIMES_CONSUMES
   gEfiBlockIoProtocolGuid           ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
   gEfiPartitionInfoProtocolGuid     ## SOMETIMES_CONSUMES

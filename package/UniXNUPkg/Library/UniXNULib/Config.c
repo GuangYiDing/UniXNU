@@ -1150,6 +1150,10 @@ AddEntry (
       Entry->Action = UniXNUActionExit;
     } else if (AsciiStrCmp (Action, "tools") == 0) {
       Entry->Action = UniXNUActionTools;
+    } else if (AsciiStrCmp (Action, "fastboot") == 0) {
+      Entry->Action = UniXNUActionFastboot;
+    } else if (AsciiStrCmp (Action, "android") == 0) {
+      Entry->Action = UniXNUActionAndroid;
     } else {
       ConfigError (Config, "%a: unknown action '%a'", Origin, Action);
     }
@@ -1381,6 +1385,7 @@ ApplyRoot (
   CONST CHAR8  *Console;
   CONST CHAR8  *Layout;
   CONST CHAR8  *Theme;
+  CONST CHAR8  *Lang;
   UINTN        Index;
 
   if (TomlGetInteger (Root, "version", 0) != UNIXNU_SCHEMA_VERSION) {
@@ -1433,9 +1438,67 @@ ApplyRoot (
     Config->Theme = UniXNUThemeDefault;
   } else if (AsciiStriCmp (Theme, "oc-like") == 0) {
     Config->Theme = UniXNUThemeOcLike;
+  } else if (AsciiStriCmp (Theme, "picker") == 0) {
+    Config->Theme = UniXNUThemePicker;
   } else {
     Config->Theme = UniXNUThemeDefault;
-    ConfigError (Config, "[ui] theme '%a' is not default or oc-like", Theme);
+    ConfigError (Config, "[ui] theme '%a' is not default, oc-like or picker", Theme);
+  }
+
+  Lang = TomlGetString (Ui, "lang", (Config->Theme == UniXNUThemePicker) ? "zh" : "en");
+  if ((AsciiStriCmp (Lang, "zh") == 0) || (AsciiStriCmp (Lang, "zh-cn") == 0) || (AsciiStriCmp (Lang, "zh_cn") == 0)) {
+    Config->Lang = UniXNULangZh;
+  } else if ((AsciiStriCmp (Lang, "en") == 0) || (AsciiStriCmp (Lang, "en-us") == 0) || (AsciiStriCmp (Lang, "en_us") == 0)) {
+    Config->Lang = UniXNULangEn;
+  } else {
+    Config->Lang = (Config->Theme == UniXNUThemePicker) ? UniXNULangZh : UniXNULangEn;
+    ConfigError (Config, "[ui] lang '%a' is not zh or en", Lang);
+  }
+
+  Config->Rotate = UniXNURotateAuto;
+  {
+    TOML_NODE  *RotNode = TomlGet (Ui, "rotate");
+
+    if (RotNode != NULL) {
+      if (RotNode->Type == TomlInteger) {
+        INTN  Q = (INTN)picker_orient_from_degrees ((picker_i32)RotNode->Integer);
+
+        if ((RotNode->Integer >= 0) && (RotNode->Integer <= 270) && (Q >= 0)) {
+          Config->Rotate = (UNIXNU_ROTATE)(UniXNURotate0 + Q);
+        } else {
+          ConfigError (Config, "[ui] rotate %ld is not 0, 90, 180 or 270", RotNode->Integer);
+        }
+      } else if ((RotNode->Type == TomlString) && (RotNode->String != NULL)) {
+        if (AsciiStriCmp (RotNode->String, "auto") == 0) {
+          Config->Rotate = UniXNURotateAuto;
+        } else if (AsciiStrCmp (RotNode->String, "0") == 0) {
+          Config->Rotate = UniXNURotate0;
+        } else if (AsciiStrCmp (RotNode->String, "90") == 0) {
+          Config->Rotate = UniXNURotate90;
+        } else if (AsciiStrCmp (RotNode->String, "180") == 0) {
+          Config->Rotate = UniXNURotate180;
+        } else if (AsciiStrCmp (RotNode->String, "270") == 0) {
+          Config->Rotate = UniXNURotate270;
+        } else {
+          ConfigError (Config, "[ui] rotate '%a' is not auto, 0, 90, 180 or 270", RotNode->String);
+        }
+      } else {
+        ConfigError (Config, "[ui] rotate must be auto or 0/90/180/270");
+      }
+    }
+  }
+
+  Config->QuietBoot = (Config->Theme == UniXNUThemePicker);
+  {
+    TOML_NODE  *QbNode = TomlGet (Ui, "quiet_boot");
+
+    if (QbNode != NULL) {
+      if (QbNode->Type == TomlBoolean) {
+        Config->QuietBoot = QbNode->Boolean;
+      } else {
+        ConfigError (Config, "[ui] quiet_boot must be a boolean");
+      }
+    }
   }
 
   List = TomlGet (Root, "driver");

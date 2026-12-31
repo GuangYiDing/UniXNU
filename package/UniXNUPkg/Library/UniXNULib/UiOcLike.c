@@ -57,9 +57,7 @@ FillRect (
     return;
   }
 
-  W = MIN (W, Ui->Width - X);
-  H = MIN (H, Ui->Height - Y);
-  Ui->Gop->Blt (Ui->Gop, &Color, EfiBltVideoFill, 0, 0, X, Y, W, H, 0);
+  UniXNUUiFillRect (Ui, Color, X, Y, W, H);
 }
 
 STATIC
@@ -223,7 +221,7 @@ DrawText (
     CurX += Adv * Scale;
   }
 
-  Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, X, Y, W, Ch, 0);
+  UniXNUUiBlitBuffer (Ui, Buffer, X, Y, W, Ch);
   FreePool (Buffer);
   return W;
 }
@@ -324,7 +322,7 @@ DrawMenuText (
     CurX += Adv * Scale;
   }
 
-  Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, X, Y, W, Ch, 0);
+  UniXNUUiBlitBuffer (Ui, Buffer, X, Y, W, Ch);
   FreePool (Buffer);
   return W;
 }
@@ -403,7 +401,7 @@ DrawBodyText (
     }
   }
 
-  Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, X, Y, W, Ch, 0);
+  UniXNUUiBlitBuffer (Ui, Buffer, X, Y, W, Ch);
   FreePool (Buffer);
   return W;
 }

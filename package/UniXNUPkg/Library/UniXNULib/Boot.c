@@ -13,7 +13,8 @@
 STATIC
 EFI_STATUS
 RunAction (
-  IN UNIXNU_ENTRY  *Entry
+  IN UNIXNU_CONFIG  *Config,
+  IN UNIXNU_ENTRY   *Entry
   )
 {
   switch (Entry->Action) {
@@ -25,6 +26,12 @@ RunAction (
       UniXNULog ("action: shutdown");
       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
       break;
+    case UniXNUActionFastboot:
+      UniXNULog ("action: fastboot");
+      return UniXNUBootGuardRebootFastboot (Config);
+    case UniXNUActionAndroid:
+      UniXNULog ("action: android");
+      return UniXNUBootGuardRebootAndroid (Config);
     case UniXNUActionExit:
       UniXNULog ("action: exit");
       return EFI_SUCCESS;
@@ -123,7 +130,7 @@ UniXNUBootEntry (
   }
 
   if (Entry->Type == UniXNUEntryAction) {
-    return RunAction (Entry);
+    return RunAction (Config, Entry);
   }
 
   Fdt          = NULL;
