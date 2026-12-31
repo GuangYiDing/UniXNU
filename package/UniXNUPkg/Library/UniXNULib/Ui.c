@@ -29,6 +29,108 @@ STATIC CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  mBadgeOn     = PIXEL (0x1B, 0x44, 0x
 //
 #define STATUS_LINES  3
 
+STATIC_ASSERT (sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL) == sizeof (picker_u32), "BLT pixel must be 32-bit");
+
+VOID
+UniXNUUiFillRect (
+  IN UNIXNU_UI                      *Ui,
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color,
+  IN UINTN                          X,
+  IN UINTN                          Y,
+  IN UINTN                          W,
+  IN UINTN                          H
+  )
+{
+  UINT32  Px;
+  UINT32  Py;
+  UINT32  Pw;
+  UINT32  Ph;
+
+  if ((Ui == NULL) || (Ui->Gop == NULL) || (X >= Ui->Width) || (Y >= Ui->Height) || (W == 0) || (H == 0)) {
+    return;
+  }
+
+  W = MIN (W, (UINTN)Ui->Width - X);
+  H = MIN (H, (UINTN)Ui->Height - Y);
+  if (Ui->Rotation == 0U) {
+    Ui->Gop->Blt (Ui->Gop, &Color, EfiBltVideoFill, 0, 0, X, Y, W, H, 0);
+    return;
+  }
+
+  if (picker_logical_rect_to_phys (
+        (UINT32)X,
+        (UINT32)Y,
+        (UINT32)W,
+        (UINT32)H,
+        Ui->PhysWidth,
+        Ui->PhysHeight,
+        Ui->Rotation,
+        &Px,
+        &Py,
+        &Pw,
+        &Ph
+        ) != 0)
+  {
+    Ui->Gop->Blt (Ui->Gop, &Color, EfiBltVideoFill, 0, 0, Px, Py, Pw, Ph, 0);
+  }
+}
+
+VOID
+UniXNUUiBlitBuffer (
+  IN UNIXNU_UI                            *Ui,
+  IN CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Pixels,
+  IN UINTN                                X,
+  IN UINTN                                Y,
+  IN UINTN                                W,
+  IN UINTN                                H
+  )
+{
+  UINT32                         Px;
+  UINT32                         Py;
+  UINT32                         Pw;
+  UINT32                         Ph;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *RotBuf;
+
+  if ((Ui == NULL) || (Ui->Gop == NULL) || (Pixels == NULL) || (W == 0) || (H == 0)) {
+    return;
+  }
+
+  if ((X >= Ui->Width) || (Y >= Ui->Height) || (W > (UINTN)Ui->Width - X) || (H > (UINTN)Ui->Height - Y)) {
+    return;
+  }
+
+  if (Ui->Rotation == 0U) {
+    Ui->Gop->Blt (Ui->Gop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)Pixels, EfiBltBufferToVideo, 0, 0, X, Y, W, H, 0);
+    return;
+  }
+
+  if (picker_logical_rect_to_phys (
+        (UINT32)X,
+        (UINT32)Y,
+        (UINT32)W,
+        (UINT32)H,
+        Ui->PhysWidth,
+        Ui->PhysHeight,
+        Ui->Rotation,
+        &Px,
+        &Py,
+        &Pw,
+        &Ph
+        ) == 0)
+  {
+    return;
+  }
+
+  RotBuf = AllocatePool ((UINTN)Pw * (UINTN)Ph * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (RotBuf == NULL) {
+    return;
+  }
+
+  picker_rotate_blit_u32 ((CONST picker_u32 *)Pixels, (UINT32)W, (UINT32)H, Ui->Rotation, (picker_u32 *)RotBuf);
+  Ui->Gop->Blt (Ui->Gop, RotBuf, EfiBltBufferToVideo, 0, 0, Px, Py, Pw, Ph, 0);
+  FreePool (RotBuf);
+}
+
 STATIC
 VOID
 FillRect (
@@ -40,13 +142,7 @@ FillRect (
   IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color
   )
 {
-  if ((X >= Ui->Width) || (Y >= Ui->Height)) {
-    return;
-  }
-
-  W = MIN (W, Ui->Width - X);
-  H = MIN (H, Ui->Height - Y);
-  Ui->Gop->Blt (Ui->Gop, &Color, EfiBltVideoFill, 0, 0, X, Y, W, H, 0);
+  UniXNUUiFillRect (Ui, Color, X, Y, W, H);
 }
 
 //
@@ -125,7 +221,7 @@ DrawText (
     }
   }
 
-  Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, X, Y, W, Ch, 0);
+  UniXNUUiBlitBuffer (Ui, Buffer, X, Y, W, Ch);
   FreePool (Buffer);
   return W;
 }
@@ -375,7 +471,7 @@ PortraitHeader (
       Buffer = AllocatePool (Logo * Logo * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
       if (Buffer != NULL) {
         UniXNULogoRender (Buffer, Logo, mBackground);
-        Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, (Ui->Width - Logo) / 2, Y, Logo, Logo, 0);
+        UniXNUUiBlitBuffer (Ui, Buffer, (Ui->Width - Logo) / 2, Y, Logo, Logo);
         FreePool (Buffer);
       }
     }
@@ -655,6 +751,7 @@ UniXNUUiInit (
   ZeroMem (Ui, sizeof (*Ui));
   Ui->Mode  = UniXNUUiHeadless;
   Ui->Theme = Config->Theme;
+  Ui->Lang  = Config->Lang;
 
   if ((Config->Console == UniXNUConsoleAuto) || (Config->Console == UniXNUConsoleGraphics)) {
     Status = EFI_NOT_FOUND;
@@ -667,11 +764,29 @@ UniXNUUiInit (
     }
 
     if (!EFI_ERROR (Status) && (Ui->Gop->Mode != NULL) && (Ui->Gop->Mode->Info != NULL)) {
-      Ui->Mode   = UniXNUUiGraphics;
-      Ui->Width  = Ui->Gop->Mode->Info->HorizontalResolution;
-      Ui->Height = Ui->Gop->Mode->Info->VerticalResolution;
+      UINT8  Rot = 0U;
+
+      Ui->Mode       = UniXNUUiGraphics;
+      Ui->PhysWidth  = Ui->Gop->Mode->Info->HorizontalResolution;
+      Ui->PhysHeight = Ui->Gop->Mode->Info->VerticalResolution;
+      if ((Config->Rotate >= UniXNURotate0) && (Config->Rotate <= UniXNURotate270)) {
+        Rot = (UINT8)(Config->Rotate - UniXNURotate0);
+      } else if (UniXNUBootGuardReadRotation (Config, &Rot)) {
+        Rot &= 3U;
+      } else {
+        Rot = 0U;
+      }
+
+      Ui->Rotation = Rot;
+      picker_logical_dims (Ui->PhysWidth, Ui->PhysHeight, Ui->Rotation, &Ui->Width, &Ui->Height);
       Ui->Portrait = UniXNUUiChoosePortrait (Config->Layout, Config->PortraitBelow, Ui->Width, Ui->Height);
-      if (Ui->Theme == UniXNUThemeOcLike) {
+      if (Ui->Theme == UniXNUThemePicker) {
+        if (!UniXNUUiPickerInit (Config, Ui)) {
+          UniXNULog ("ui: picker layout unsupported for %ux%u, falling back to oc-like", Ui->Width, Ui->Height);
+          Ui->Theme = UniXNUThemeOcLike;
+          UniXNUUiOcLikeInit (Config, Ui);
+        }
+      } else if (Ui->Theme == UniXNUThemeOcLike) {
         UniXNUUiOcLikeInit (Config, Ui);
       } else if (Ui->Portrait) {
         //
@@ -694,12 +809,16 @@ UniXNUUiInit (
 
   if (Ui->Mode == UniXNUUiGraphics) {
     UniXNULog (
-      "ui: graphics %ux%u, scale %u, %a layout, %a theme",
+      "ui: graphics %ux%u (phys %ux%u rot %u deg), scale %u, %a layout, %a theme",
       Ui->Width,
       Ui->Height,
+      Ui->PhysWidth,
+      Ui->PhysHeight,
+      (UINT32)Ui->Rotation * 90U,
       (UINT32)Ui->Scale,
       Ui->Portrait ? "portrait" : "landscape",
-      (Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default"
+      (Ui->Theme == UniXNUThemePicker) ? "picker"
+        : ((Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default")
       );
   } else if (Ui->Mode == UniXNUUiText) {
     UniXNULog ("ui: text console %ux%u", (UINT32)Ui->TextColumns, (UINT32)Ui->TextRows);
@@ -752,6 +871,11 @@ UniXNUUiDrawFrame (
     return;
   }
 
+  if (Ui->Theme == UniXNUThemePicker) {
+    UniXNUUiPickerDrawFrame (Ui, Config);
+    return;
+  }
+
   if (Ui->Theme == UniXNUThemeOcLike) {
     UniXNUUiOcLikeDrawFrame (Ui, Config);
     return;
@@ -775,7 +899,7 @@ UniXNUUiDrawFrame (
     Buffer = AllocatePool (Logo * Logo * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
     if (Buffer != NULL) {
       UniXNULogoRender (Buffer, Logo, mBackground);
-      Ui->Gop->Blt (Ui->Gop, Buffer, EfiBltBufferToVideo, 0, 0, (Ui->Width - Logo) / 2, Y, Logo, Logo, 0);
+      UniXNUUiBlitBuffer (Ui, Buffer, (Ui->Width - Logo) / 2, Y, Logo, Logo);
       FreePool (Buffer);
     }
 
@@ -865,6 +989,11 @@ UniXNUUiDrawEntry (
     return;
   }
 
+  if (Ui->Theme == UniXNUThemePicker) {
+    UniXNUUiPickerDrawEntry (Ui, Config, Index, Selected);
+    return;
+  }
+
   if (Ui->Theme == UniXNUThemeOcLike) {
     UniXNUUiOcLikeDrawEntry (Ui, Config, Index, Selected);
     return;
@@ -923,6 +1052,11 @@ UniXNUUiDrawStatus (
   }
 
   if (Ui->Mode != UniXNUUiGraphics) {
+    return;
+  }
+
+  if (Ui->Theme == UniXNUThemePicker) {
+    UniXNUUiPickerDrawStatus (Ui, Line, Text);
     return;
   }
 
