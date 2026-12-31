@@ -564,6 +564,7 @@ typedef struct {
   UINTN                           Scale;
   BOOLEAN                         Portrait;         ///< Column layout for a tall panel.
   UNIXNU_THEME                    Theme;
+  UINT32                          *ThemeFb;         ///< Icon theme framebuffer (portrait).
   UINTN                           Margin;           ///< Portrait side margin.
   UINTN                           CardTop;          ///< Top of the TUI card surface (oc-like).
   UINTN                           CardHeight;       ///< Portrait entry card height / TUI card height.

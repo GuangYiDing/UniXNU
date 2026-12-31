@@ -10,6 +10,7 @@
 **/
 
 #include "Internal.h"
+#include "UiIcons.h"
 
 #define PIXEL(r, g, b)  { (b), (g), (r), 0 }
 
@@ -28,6 +29,30 @@ STATIC CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  mBadgeOn     = PIXEL (0x1B, 0x44, 0x
 // Rows of the status area (UniXNUUiDrawStatus Line numbers).
 //
 #define STATUS_LINES  3
+
+STATIC
+VOID
+DrawFramePortraitIcons (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config
+  );
+
+STATIC
+VOID
+DrawEntryPortraitIcons (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          Index,
+  IN BOOLEAN        Selected
+  );
+
+STATIC
+VOID
+DrawStatusPortraitIcons (
+  IN UNIXNU_UI         *Ui,
+  IN UINTN             Line,
+  IN CONST CHAR16      *Text
+  );
 
 STATIC
 VOID
@@ -468,6 +493,11 @@ DrawFramePortrait (
   BOOLEAN HasNote;
   CHAR16  Line[160];
 
+  if (Ui->ThemeFb != NULL) {
+    DrawFramePortraitIcons (Ui, Config);
+    return;
+  }
+
   Ch    = UNIXNU_GLYPH_HEIGHT * Ui->Scale;
   Fch   = UNIXNU_GLYPH_HEIGHT * FooterScale (Ui);
   Inner = Ui->Width - 2 * Ui->Margin;
@@ -570,6 +600,11 @@ DrawEntryPortrait (
   CHAR16                         Fit[PORTRAIT_TEXT_MAX + 1];
   CHAR16                         Number[8];
 
+  if (Ui->ThemeFb != NULL) {
+    DrawEntryPortraitIcons (Ui, Config, Index, Selected);
+    return;
+  }
+
   Entry = &Config->Entries[Index];
   Ch    = UNIXNU_GLYPH_HEIGHT * Ui->Scale;
   Fs    = FooterScale (Ui);
@@ -618,7 +653,368 @@ DrawStatusPortrait (
   IN CONST CHAR16  *Text
   )
 {
+  if (Ui->ThemeFb != NULL) {
+    DrawStatusPortraitIcons (Ui, Line, Text);
+    return;
+  }
+
   DrawPortraitStatusRow (Ui, Line * PORTRAIT_STATUS_ROWS, Text, (Line == 0) ? mText : mDim);
+}
+
+// ---------------------------------------------------------------------------
+// Icon theme (UiIcons.c): pure black portrait menu with BsxM1 system icons.
+// ---------------------------------------------------------------------------
+
+#define THEME_LABEL_MAX  160
+
+typedef struct {
+  ICON_ENTRY_INFO  *Infos;
+  char             *Labels;
+  UINT32           Count;
+} THEME_ENTRIES;
+
+STATIC
+VOID
+ThemeToAscii (
+  IN  CONST CHAR16  *Src,
+  OUT char          *Dst,
+  IN  UINTN         Cap
+  )
+{
+  UINTN  I;
+
+  if ((Dst == NULL) || (Cap == 0)) {
+    return;
+  }
+
+  I = 0;
+  if (Src != NULL) {
+    while ((Src[I] != L'\0') && (I + 1 < Cap)) {
+      Dst[I] = (Src[I] < 0x80) ? (char)Src[I] : '?';
+      I++;
+    }
+  }
+
+  Dst[I] = '\0';
+}
+
+STATIC
+BOOLEAN
+ThemeHasArgToken16 (
+  IN CONST CHAR16  *Args,
+  IN CONST CHAR16  *Token
+  )
+{
+  UINTN  I;
+  UINTN  Start;
+  UINTN  Len;
+  UINTN  J;
+
+  if ((Args == NULL) || (Token == NULL)) {
+    return FALSE;
+  }
+
+  Len = 0;
+  while (Token[Len] != L'\0') {
+    Len++;
+  }
+
+  if (Len == 0) {
+    return FALSE;
+  }
+
+  I = 0;
+  while (Args[I] != L'\0') {
+    while ((Args[I] == L' ') || (Args[I] == L'\t')) {
+      I++;
+    }
+
+    Start = I;
+    while ((Args[I] != L'\0') && (Args[I] != L' ') && (Args[I] != L'\t')) {
+      I++;
+    }
+
+    if (I - Start != Len) {
+      continue;
+    }
+
+    for (J = 0; J < Len; J++) {
+      if (Args[Start + J] != Token[J]) {
+        break;
+      }
+    }
+
+    if (J == Len) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+UINT32
+ThemeEntryKind (
+  IN CONST UNIXNU_ENTRY  *Entry
+  )
+{
+  switch (Entry->Type) {
+    case UniXNUEntryXnu:
+      return IconEntryXnu;
+    case UniXNUEntryLinux:
+      return IconEntryLinux;
+    case UniXNUEntryEfi:
+      return IconEntryEfi;
+    default:
+      return IconEntryAction;
+  }
+}
+
+STATIC
+UINT32
+ThemeEntryAction (
+  IN CONST UNIXNU_ENTRY  *Entry
+  )
+{
+  switch (Entry->Action) {
+    case UniXNUActionReset:
+      return IconActionReset;
+    case UniXNUActionShutdown:
+      return IconActionShutdown;
+    case UniXNUActionExit:
+      return IconActionExit;
+    case UniXNUActionTools:
+      return IconActionTools;
+    default:
+      return IconActionNone;
+  }
+}
+
+//
+// Build the renderer's view of the menu: one ASCII label per entry plus
+// its icon, row and badge.  The arrays are one allocation each and must be
+// released with ThemeFreeEntries.
+//
+STATIC
+BOOLEAN
+ThemeBuildEntries (
+  IN  UNIXNU_CONFIG  *Config,
+  OUT THEME_ENTRIES  *Set
+  )
+{
+  UINTN            I;
+  char             *Label;
+  CONST char       *Args;
+  UNIXNU_ENTRY     *Entry;
+
+  Set->Infos  = NULL;
+  Set->Labels = NULL;
+  Set->Count  = (UINT32)Config->EntryCount;
+  if (Set->Count == 0) {
+    return TRUE;
+  }
+
+  Set->Infos  = AllocatePool ((UINTN)Set->Count * sizeof (ICON_ENTRY_INFO));
+  Set->Labels = AllocatePool ((UINTN)Set->Count * THEME_LABEL_MAX);
+  if ((Set->Infos == NULL) || (Set->Labels == NULL)) {
+    if (Set->Infos != NULL) {
+      FreePool (Set->Infos);
+    }
+
+    if (Set->Labels != NULL) {
+      FreePool (Set->Labels);
+    }
+
+    Set->Infos  = NULL;
+    Set->Labels = NULL;
+    return FALSE;
+  }
+
+  for (I = 0; I < Set->Count; I++) {
+    Entry = &Config->Entries[I];
+    Label = Set->Labels + I * THEME_LABEL_MAX;
+    ThemeToAscii (Entry->Title, Label, THEME_LABEL_MAX);
+    IconUiTrimDevicePrefix (Label);
+    Args = ThemeHasArgToken16 (Entry->Args, L"-x") ? "-x" : NULL;
+    IconUiDescribeEntry (&Set->Infos[I], ThemeEntryKind (Entry), ThemeEntryAction (Entry), Label, Args);
+  }
+
+  return TRUE;
+}
+
+STATIC
+VOID
+ThemeFreeEntries (
+  IN OUT THEME_ENTRIES  *Set
+  )
+{
+  if (Set->Infos != NULL) {
+    FreePool (Set->Infos);
+    Set->Infos = NULL;
+  }
+
+  if (Set->Labels != NULL) {
+    FreePool (Set->Labels);
+    Set->Labels = NULL;
+  }
+
+  Set->Count = 0;
+}
+
+STATIC
+VOID
+ThemeFlush (
+  IN UNIXNU_UI     *Ui,
+  IN CONST ICON_UI *View,
+  IN UINT32        X,
+  IN UINT32        Y,
+  IN UINT32        W,
+  IN UINT32        H
+  )
+{
+  if ((W == 0) || (H == 0) || (X >= Ui->Width) || (Y >= Ui->Height)) {
+    return;
+  }
+
+  W = MIN (W, Ui->Width - X);
+  H = MIN (H, Ui->Height - Y);
+  Ui->Gop->Blt (
+              Ui->Gop,
+              (VOID *)View->Pixels,
+              EfiBltBufferToVideo,
+              X,
+              Y,
+              X,
+              Y,
+              W,
+              H,
+              (UINTN)View->Width * sizeof (UINT32)
+              );
+}
+
+STATIC
+VOID
+DrawFramePortraitIcons (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config
+  )
+{
+  ICON_UI                        View;
+  ICON_FRAME_INFO                Frame;
+  THEME_ENTRIES                  Set;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Black;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Buffer;
+  char                           Message[200];
+  CHAR16                         Line[200];
+  UINT32                         X;
+  UINT32                         Y;
+  UINT32                         W;
+  UINT32                         H;
+
+  if (!ThemeBuildEntries (Config, &Set)) {
+    UniXNULog ("ui: icon theme entry allocation failed");
+    return;
+  }
+
+  IconUiInit (&View, Ui->ThemeFb, Ui->Width, Ui->Height);
+  IconUiLayout (&View, Set.Infos, Set.Count);
+
+  Message[0] = '\0';
+  if (Config->Error[0] != '\0') {
+    UnicodeSPrint (Line, sizeof (Line), L"config error: %a", Config->Error);
+    ThemeToAscii (Line, Message, sizeof (Message));
+  } else if (Config->Notice[0] != '\0') {
+    UnicodeSPrint (Line, sizeof (Line), L"%a", Config->Notice);
+    ThemeToAscii (Line, Message, sizeof (Message));
+  }
+
+  Frame.Version        = UNIXNU_VERSION_STRING;
+  Frame.Message        = Message;
+  Frame.MessageIsError = (Config->Error[0] != '\0') ? 1 : 0;
+  IconUiFrame (&View, &Frame);
+
+  if (Config->ShowLogo && (View.LogoSize > 0)) {
+    Buffer = AllocatePool ((UINTN)View.LogoSize * View.LogoSize * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+    if (Buffer != NULL) {
+      ZeroMem (&Black, sizeof (Black));
+      UniXNULogoRender (Buffer, View.LogoSize, Black);
+      IconUiBlitLogo (&View, (CONST UINT8 *)Buffer, View.LogoSize);
+      FreePool (Buffer);
+    }
+  }
+
+  IconUiGetDirty (&View, &X, &Y, &W, &H);
+  ThemeFlush (Ui, &View, X, Y, W, H);
+
+  Ui->StatusLines   = (Ui->Notice[0] != L'\0') ? STATUS_LINES : 2;
+  Ui->VisibleRows   = (UINTN)Set.Count;
+  Ui->MenuTop       = View.MainTop;
+  Ui->RowHeight     = View.MainPitch;
+  Ui->CardHeight    = View.ActionSize;
+  Ui->FooterTop     = View.StatusTop[0];
+  Ui->ContentTop    = View.ContentTop;
+  Ui->ContentBottom = View.ContentBottom;
+
+  ThemeFreeEntries (&Set);
+}
+
+STATIC
+VOID
+DrawEntryPortraitIcons (
+  IN UNIXNU_UI      *Ui,
+  IN UNIXNU_CONFIG  *Config,
+  IN UINTN          Index,
+  IN BOOLEAN        Selected
+  )
+{
+  ICON_UI        View;
+  THEME_ENTRIES  Set;
+  UINT32         X;
+  UINT32         Y;
+  UINT32         W;
+  UINT32         H;
+
+  if (Index >= Config->EntryCount) {
+    return;
+  }
+
+  if (!ThemeBuildEntries (Config, &Set)) {
+    return;
+  }
+
+  IconUiInit (&View, Ui->ThemeFb, Ui->Width, Ui->Height);
+  IconUiLayout (&View, Set.Infos, Set.Count);
+  IconUiDrawEntry (&View, Set.Infos, Set.Count, (UINT32)Index, Selected);
+  IconUiGetDirty (&View, &X, &Y, &W, &H);
+  ThemeFlush (Ui, &View, X, Y, W, H);
+  ThemeFreeEntries (&Set);
+}
+
+STATIC
+VOID
+DrawStatusPortraitIcons (
+  IN UNIXNU_UI         *Ui,
+  IN UINTN             Line,
+  IN CONST CHAR16      *Text
+  )
+{
+  ICON_UI  View;
+  char     Ascii[512];
+  UINT32   X;
+  UINT32   Y;
+  UINT32   W;
+  UINT32   H;
+
+  if (Line >= STATUS_LINES) {
+    return;
+  }
+
+  ThemeToAscii (Text, Ascii, sizeof (Ascii));
+  IconUiTrimDevicePrefix (Ascii);
+  IconUiInit (&View, Ui->ThemeFb, Ui->Width, Ui->Height);
+  IconUiDrawStatus (&View, (UINT32)Line, Ascii, FALSE);
+  IconUiGetDirty (&View, &X, &Y, &W, &H);
+  ThemeFlush (Ui, &View, X, Y, W, H);
 }
 
 BOOLEAN
@@ -680,6 +1076,10 @@ UniXNUUiInit (
         //
         Ui->Margin = Ui->Width / 12;
         Ui->Scale  = (Config->Scale > 0) ? Config->Scale : MAX (1, Ui->Width / 270);
+        Ui->ThemeFb = AllocatePool ((UINTN)Ui->Width * Ui->Height * sizeof (UINT32));
+        if (Ui->ThemeFb == NULL) {
+          UniXNULog ("ui: icon theme framebuffer allocation failed, using classic portrait layout");
+        }
       } else {
         Ui->Scale = (Config->Scale > 0) ? Config->Scale : MAX (1, Ui->Height / 540);
       }

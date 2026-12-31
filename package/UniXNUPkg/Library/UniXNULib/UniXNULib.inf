@@ -29,7 +29,11 @@
   Slice.c
   Toml.c
   Ui.c
+  UiIcons.c
+  UiIcons.h
+  UiIconsData.c
   UiOcLike.c
+  FontInter.c
   Volume.c
 
 [Packages]
