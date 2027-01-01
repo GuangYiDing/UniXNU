@@ -58,12 +58,33 @@ def os_mount(image, work):
         run('hdiutil', 'detach', device)
 
 
+def fetch_failed_checkout(path):
+    """Whether PATH holds only the empty repository left by a fetch that never finished: no files and no commit."""
+    return [entry.name for entry in path.iterdir()] == ['.git'] and subprocess.run(
+        ['git', '-C', str(path), 'rev-parse', '--verify', '--quiet', 'HEAD'], stdout=subprocess.DEVNULL).returncode == 1
+
+
 def checkout(path, pin):
+    if path.is_dir() and not path.is_symlink() and fetch_failed_checkout(path):
+        shutil.rmtree(path)
     if not path.exists():
-        path.mkdir(parents=True)
-        run('git', 'init', '-q', path)
-        run('git', '-C', path, 'fetch', '--depth=1', pin.get('mirror', pin['repository']), pin['commit'])
-        run('git', '-C', path, 'checkout', '--detach', 'FETCH_HEAD')
+        # The pin is a commit hash, so the mirror and the repository can only supply the same source.
+        sources = list(dict.fromkeys([pin.get('mirror', pin['repository']), pin['repository']]))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # PATH appears only once complete; an interrupted fetch leaves nothing that a later build takes for a checkout.
+        with tempfile.TemporaryDirectory(prefix=f'.{path.name}.', dir=path.parent) as work:
+            staged = Path(work) / path.name
+            run('git', 'init', '-q', staged)
+            for source in sources:
+                try:
+                    run('git', '-C', staged, 'fetch', '--depth=1', source, pin['commit'])
+                    break
+                except subprocess.CalledProcessError:
+                    print(f'{path.name}: could not fetch {pin["commit"]} from {source}', file=sys.stderr, flush=True)
+            else:
+                raise SystemExit(f'{path}: no source could supply the pinned revision; check the network and build again')
+            run('git', '-C', staged, 'checkout', '--detach', 'FETCH_HEAD')
+            staged.rename(path)
         return True
     revision = subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
     if revision != pin['commit']:
