@@ -99,6 +99,10 @@ foreach(header ${{LOCAL_HEADERS}})
   install_symlink("../../../../../../../usr/local/include/${{header}}" "${{DSTROOT}}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/${{header}}")
 endforeach()
 
+if(EXISTS "${{SRCROOT}}/interrupt-install")
+  install(CODE "message(FATAL_ERROR \\"synthetic interruption after private headers\\")")
+endif()
+
 file(WRITE "${{OBJROOT}}/os_availability.h" "os_availability.h\\n")
 install(FILES "${{OBJROOT}}/os_availability.h" DESTINATION "${{USR_INCLUDE}}/os" RENAME availability.h)
 install_symlink("../../../../../../../../usr/include/os/availability.h" "${{DSTROOT}}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers/os/availability.h")
@@ -130,11 +134,14 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
         if not (self.cmake and self.ninja):
             self.fail('cmake and ninja are required to exercise the build stage')
 
-    def prepare_tree(self, *, spaced=False, with_source=True):
+    def prepare_tree(self, *, spaced=False, with_source=True, workspace=None):
         prefix = 'availability versions ' if spaced else 'availability-versions-'
         temporary = tempfile.TemporaryDirectory(prefix=prefix)
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
+        if workspace:
+            root = root / workspace
+            root.mkdir()
 
         scripts = root / 'scripts'
         scripts.mkdir()
@@ -182,6 +189,7 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
     def run_stage(self, root, tools):
         env = os.environ.copy()
+        env.pop('DESTDIR', None)
         env['PATH'] = f"{tools}:{env.get('PATH', '')}"
         env['UNIXNU_PATCH_LIST'] = 'offline-test'
         env['UNIXNU_XNU_COMMIT'] = 'fixture-xnu-revision'
@@ -214,7 +222,7 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
             with self.subTest(link=relative):
                 self.assertTrue(link.is_symlink(), f'missing symlink: {link}')
                 self.assertEqual(os.readlink(link), target)
-                self.assertTrue(link.exists(), f'broken symlink: {link}')
+                self.assertTrue(link.is_file(), f'broken symlink: {link}')
 
         arguments = (root / 'build' / 'availability' / 'availability-arguments.txt').read_text()
         expected = {
@@ -273,19 +281,78 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
             'CMAKE_HOME_DIRECTORY:INTERNAL=/stale/source\n',
         )
 
+    def test_spaced_workspace_with_closing_brackets_installs_all_symlinks(self):
+        root, tools, source = self.prepare_tree(spaced=True, workspace='Build [XNU [4K]]')
+        original = digest(source / 'CMakeLists.txt')
+
+        result = self.run_stage(root, tools)
+
+        self.assert_stage_succeeded(result, root)
+        self.assert_installed_outputs(root, tools)
+        self.assertEqual(digest(source / 'CMakeLists.txt'), original)
+
     def test_warm_install_cache_skips_configure_and_install(self):
         root, tools, source = self.prepare_tree(spaced=True, with_source=False)
-        installed = root / '.cache' / 'fakeroot' / 'usr' / 'local' / 'libexec'
-        installed.mkdir(parents=True)
-        availability = installed / 'availability.pl'
+        installed = root / '.cache' / 'fakeroot'
+        availability = installed / 'usr/local/libexec/availability.pl'
+        availability.parent.mkdir(parents=True)
         availability.write_text('cached availability tool\n')
         availability.chmod(0o755)
+        for relative, target in EXPECTED_SYMLINKS.items():
+            link = installed / relative
+            link.parent.mkdir(parents=True, exist_ok=True)
+            header = (link.parent / target).resolve()
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.write_text('cached header\n')
+            link.symlink_to(target)
 
         result = self.run_stage(root, tools)
 
         self.assert_stage_succeeded(result, root)
         self.assertEqual(availability.read_text(), 'cached availability tool\n')
         self.assertFalse((root / 'build' / 'availability').exists())
+
+    def test_interrupted_install_retries_and_preserves_unrelated_files(self):
+        root, tools, source = self.prepare_tree(spaced=True)
+        installed = root / '.cache' / 'fakeroot'
+        unrelated = installed / 'usr/include/unrelated.h'
+        unrelated.parent.mkdir(parents=True)
+        unrelated.write_text('keep me\n')
+        interrupt = source / 'interrupt-install'
+        interrupt.touch()
+
+        failed = self.run_stage(root, tools)
+
+        self.assertNotIn(failed.returncode, (0, POST_STAGE_SENTINEL))
+        self.assertIn('synthetic interruption after private headers', failed.stdout)
+        self.assertFalse((root / 'post-availability-stage-reached').exists())
+        self.assertTrue(os.access(installed / 'usr/local/libexec/availability.pl', os.X_OK))
+        for relative in EXPECTED_SYMLINKS:
+            self.assertEqual((installed / relative).is_symlink(), '/PrivateHeaders/' in relative)
+
+        interrupt.unlink()
+        self.assert_stage_succeeded(self.run_stage(root, tools), root)
+        self.assert_installed_outputs(root, tools)
+        self.assertEqual(unrelated.read_text(), 'keep me\n')
+
+    def test_damaged_cache_repairs_headers_and_symlinks(self):
+        root, tools, _ = self.prepare_tree()
+        self.assert_stage_succeeded(self.run_stage(root, tools), root)
+        installed = root / '.cache' / 'fakeroot'
+        framework = installed / 'System/Library/Frameworks/Kernel.framework/Versions/A'
+        for damage in ('missing header', 'missing link', 'wrong link'):
+            with self.subTest(damage=damage):
+                if damage == 'missing header':
+                    (installed / 'usr/local/include/AvailabilityInternalPrivate.h').unlink()
+                elif damage == 'missing link':
+                    (framework / 'Headers/os/availability.h').unlink()
+                else:
+                    link = framework / 'Headers/AvailabilityVersions.h'
+                    link.unlink()
+                    link.symlink_to('Availability.h')
+                    self.assertTrue(link.is_file())
+                self.assert_stage_succeeded(self.run_stage(root, tools), root)
+                self.assert_installed_outputs(root, tools)
 
     def test_configure_failure_is_fatal(self):
         root, tools, source = self.prepare_tree(spaced=True)

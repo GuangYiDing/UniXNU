@@ -34,11 +34,28 @@ fi
 if [ ! -d .cache/xnu-work/.git ]; then
   git clone --shared refer/xnu .cache/xnu-work
 fi
-if [ ! -x .cache/fakeroot/usr/local/libexec/availability.pl ]; then
+availability_dst=$ROOT/.cache/fakeroot
+availability_link_ready() {
+  [ -L "$1" ] && [ -f "$1" ] && [ "$(readlink "$1")" = "$2" ]
+}
+availability_install_ready() {
+  # The tool is installed before the headers. Check every link and its referent on retries.
+  local tool=$availability_dst/usr/local/libexec/availability.pl
+  local framework=$availability_dst/System/Library/Frameworks/Kernel.framework/Versions/A
+  local up=../../../../../../.. header
+  [ -f "$tool" ] && [ -x "$tool" ] || return 1
+  for header in AvailabilityInternalPrivate.h AvailabilityProhibitedInternal.h; do
+    availability_link_ready "$framework/PrivateHeaders/$header" "$up/usr/local/include/$header" || return 1
+  done
+  for header in Availability.h AvailabilityInternal.h AvailabilityInternalLegacy.h AvailabilityMacros.h AvailabilityVersions.h; do
+    availability_link_ready "$framework/Headers/$header" "$up/usr/include/$header" || return 1
+  done
+  availability_link_ready "$framework/Headers/os/availability.h" "$up/../usr/include/os/availability.h"
+}
+if ! availability_install_ready; then
   availability_src=$ROOT/refer/AvailabilityVersions
   availability_obj=$ROOT/build/availability
   availability_sym=$ROOT/build/availability
-  availability_dst=$ROOT/.cache/fakeroot
   if [ ! -d "$availability_src/.git" ]; then
     git clone --depth 1 --branch "$AVAILABILITY_TAG" \
       https://github.com/apple-oss-distributions/AvailabilityVersions.git "$availability_src"
@@ -55,14 +72,19 @@ if [ ! -x .cache/fakeroot/usr/local/libexec/availability.pl ]; then
       availability_project=$ROOT/build/availability-spaced-project
       availability_build=$ROOT/build/availability-spaced-build
       mkdir -p "$availability_project"
-      python3 - "$availability_src/CMakeLists.txt" "$availability_project/CMakeLists.txt" <<'PY'
+      python3 - "$availability_src/CMakeLists.txt" "$availability_project/CMakeLists.txt" "$availability_dst" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 original = '  install(CODE "execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${filepath} ${sympath})")'
-replacement = '  install(CODE "file(CREATE_LINK [[${filepath}]] [[${sympath}]] SYMBOLIC)")'
+# The expanded destination must not close the bracket argument in cmake_install.cmake.
+equals = ''
+while f']{equals}]' in sys.argv[3]:
+    equals += '='
+args = ' '.join(f'[{equals}[{path}]{equals}]' for path in ('${filepath}', '${sympath}'))
+replacement = f'  install(CODE "file(CREATE_LINK {args} SYMBOLIC)")'
 text = source.read_text()
 count = text.count(original)
 if count != 1:
@@ -86,6 +108,10 @@ PY
     -DINSTALL_KERNEL_HEADERS=1 \
     -S "$availability_project" -B "$availability_build"
   "$availability_ninja" -C "$availability_build" install
+  if ! availability_install_ready; then
+    echo "error: incomplete AvailabilityVersions installation in $availability_dst" >&2
+    exit 1
+  fi
 fi
 # Format 2 prepares its ordered patch series through the shared resolver.
 if [ -z "${UNIXNU_PATCH_LIST:-}" ]; then
