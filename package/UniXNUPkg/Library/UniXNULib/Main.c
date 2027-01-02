@@ -458,6 +458,8 @@ UniXNURun (
   UniXNUInstallBootRamDisk ();
   UniXNUConnectAll ();
 
+  UniXNUCheckOffModeCharging (ImageHandle);
+
   UniXNUConfigLoad (ImageHandle, &Config);
   UniXNUBootGuardPrepare (&Config);
   UniXNULog (
