@@ -2184,6 +2184,12 @@ IsAlertNoticeText (
 }
 
 // ---------------------------------------------------------------------------
+// OPPO Luminous Emerald Silk Wave minimalist boot picker
+// ---------------------------------------------------------------------------
+
+#include "UiOppoWave.inc"
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -2203,6 +2209,10 @@ UniXNUUiPickerInit (
   mSelectedSlotCache    = MAX_UINTN;
   mInlineCountdownDrawn = FALSE;
   mInitialTimeoutMs     = (Config->Timeout > 0) ? ((UINT64)Config->Timeout * 1000ULL) : 0ULL;
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    return OppoWaveBindLayout (Config, Ui);
+  }
+
   return BindLayout (Config, Ui);
 }
 
@@ -2221,6 +2231,10 @@ UniXNUUiPickerPrepare (
   mSelectedSlotCache    = MAX_UINTN;
   mInlineCountdownDrawn = FALSE;
   mInitialTimeoutMs     = (Config->Timeout > 0) ? ((UINT64)Config->Timeout * 1000ULL) : 0ULL;
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    return OppoWaveBindLayout (Config, Ui);
+  }
+
   return BindLayout (Config, Ui);
 }
 
@@ -2235,6 +2249,11 @@ UniXNUUiPickerDrawFrame (
   PICKER_BUF  Strip;
 
   if ((Ui == NULL) || (Config == NULL) || (Ui->Mode != UniXNUUiGraphics) || (Ui->Gop == NULL)) {
+    return;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    OppoWaveDrawFrame (Ui, Config);
     return;
   }
 
@@ -2275,7 +2294,16 @@ UniXNUUiPickerDrawSlot (
 {
   CONST PICKER_SLOT  *Slot;
 
-  if ((Ui == NULL) || (Config == NULL) || (Ui->Mode != UniXNUUiGraphics) || (Ui->Gop == NULL) || !Ui->PickerReady || (SlotIndex >= Ui->PickerLayout.slot_count)) {
+  if ((Ui == NULL) || (Config == NULL) || (Ui->Mode != UniXNUUiGraphics) || (Ui->Gop == NULL) || !Ui->PickerReady) {
+    return;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    OppoWaveDrawSlot (Ui, Config, SlotIndex, Selected);
+    return;
+  }
+
+  if (SlotIndex >= Ui->PickerLayout.slot_count) {
     return;
   }
 
@@ -2319,7 +2347,7 @@ UniXNUUiPickerDrawEntry (
   }
 
   SlotIndex = UniXNUUiPickerEntryToSlot (Ui, Index);
-  if ((SlotIndex != MAX_UINTN) && (SlotIndex < Ui->PickerLayout.slot_count)) {
+  if ((SlotIndex != MAX_UINTN) && (SlotIndex < UniXNUUiPickerSlotCount (Ui))) {
     UniXNUUiPickerDrawSlot (Ui, Config, SlotIndex, Selected);
   }
 }
@@ -2337,6 +2365,22 @@ UniXNUUiPickerDrawStatus (
 
   if ((Ui->Mode != UniXNUUiGraphics) || !Ui->PickerReady) {
     UniXNUUiOcLikeDrawStatus (Ui, Line, Text);
+    return;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL  CdCol   = PIXEL (0xE4, 0xF4, 0xEE);
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL  HintCol = PIXEL (0xC6, 0xDA, 0xD2);
+
+    if (Line == 0) {
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.countdown_y, Ui->OppoWaveLayout.countdown_h, Text, CdCol, 230U, FALSE);
+    } else if (Line == 1) {
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.hint_y, Ui->OppoWaveLayout.hint_h, Text, HintCol, 205U, FALSE);
+    } else if (Line == 2) {
+      BOOLEAN  Alert = IsAlertNoticeText (Text);
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.notice_y, Ui->OppoWaveLayout.notice_h, Text, Alert ? mAmberFg : mMuted, 240U, Alert);
+    }
+
     return;
   }
 
@@ -2365,6 +2409,22 @@ UniXNUUiPickerDrawConfirm (
     return;
   }
 
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    if (HasChoices) {
+      CONST CHAR16  *ChoiceText = (Choice != NULL) ? Choice : PickerStr (Ui->Lang, PICKER_STR_CANCEL);
+
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.notice_y, Ui->OppoWaveLayout.notice_h, Prompt, mAmberFg, 245U, (Prompt != NULL) && (Prompt[0] != L'\0'));
+      UnicodeSPrint (ChoiceLine, sizeof (ChoiceLine), L"<  %s  >", ChoiceText);
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.countdown_y, Ui->OppoWaveLayout.countdown_h, ChoiceLine, mFg, 255U, FALSE);
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.hint_y, Ui->OppoWaveLayout.hint_h, PickerStr (Ui->Lang, PICKER_STR_CONFIRM_LIST), mMuted, 205U, FALSE);
+    } else {
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.countdown_y, Ui->OppoWaveLayout.countdown_h, Prompt, mAmberFg, 245U, (Prompt != NULL) && (Prompt[0] != L'\0'));
+      OppoWaveDrawBandText (Ui, Ui->OppoWaveLayout.hint_y, Ui->OppoWaveLayout.hint_h, PickerStr (Ui->Lang, PICKER_STR_CONFIRM_YN), mMuted, 205U, FALSE);
+    }
+
+    return;
+  }
+
   if (HasChoices) {
     CONST CHAR16  *ChoiceText = (Choice != NULL) ? Choice : PickerStr (Ui->Lang, PICKER_STR_CANCEL);
 
@@ -2388,6 +2448,11 @@ UniXNUUiPickerDrawCountdown (
   UINTN  DefSlot;
 
   if ((Ui == NULL) || (Config == NULL) || (Ui->Mode != UniXNUUiGraphics) || (Ui->Gop == NULL) || !Ui->PickerReady) {
+    return;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    OppoWaveDrawCountdown (Ui, Config, RemainingMs);
     return;
   }
 
@@ -2475,6 +2540,10 @@ UniXNUUiPickerHitTest (
     return Empty;
   }
 
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    return OppoWaveHitTest (Ui, CurrentSlot, X, Y);
+  }
+
   return picker_resolve_tap (&Ui->PickerLayout, CurrentSlot, X, Y);
 }
 
@@ -2483,7 +2552,15 @@ UniXNUUiPickerSlotCount (
   IN CONST UNIXNU_UI  *Ui
   )
 {
-  return ((Ui != NULL) && Ui->PickerReady) ? (UINTN)Ui->PickerLayout.slot_count : 0;
+  if ((Ui == NULL) || !Ui->PickerReady) {
+    return 0;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    return (UINTN)Ui->OppoWaveLayout.item_count + ((Ui->OppoWaveLayout.has_power_btn != 0U) ? 1U : 0U);
+  }
+
+  return (UINTN)Ui->PickerLayout.slot_count;
 }
 
 UINTN
@@ -2495,6 +2572,22 @@ UniXNUUiPickerEntryToSlot (
   UINTN  I;
 
   if ((Ui == NULL) || !Ui->PickerReady) {
+    return MAX_UINTN;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    for (I = 0; I < Ui->OppoWaveLayout.item_count; I++) {
+      if ((UINTN)Ui->OppoWaveLayout.items[I].entry_index == EntryIndex) {
+        return I;
+      }
+    }
+
+    if ((Ui->OppoWaveLayout.has_power_btn != 0U) &&
+        ((UINTN)Ui->OppoWaveLayout.power_entry_index == EntryIndex))
+    {
+      return (UINTN)Ui->OppoWaveLayout.item_count;
+    }
+
     return MAX_UINTN;
   }
 
@@ -2515,7 +2608,23 @@ UniXNUUiPickerSlotToEntry (
   IN UINTN            SlotIndex
   )
 {
-  if ((Ui == NULL) || !Ui->PickerReady || (SlotIndex >= Ui->PickerLayout.slot_count)) {
+  if ((Ui == NULL) || !Ui->PickerReady) {
+    return MAX_UINTN;
+  }
+
+  if (Ui->Theme == UniXNUThemeOppoWave) {
+    if ((Ui->OppoWaveLayout.has_power_btn != 0U) && (SlotIndex == Ui->OppoWaveLayout.item_count)) {
+      return (UINTN)Ui->OppoWaveLayout.power_entry_index;
+    }
+
+    if (SlotIndex >= Ui->OppoWaveLayout.item_count) {
+      return MAX_UINTN;
+    }
+
+    return (UINTN)Ui->OppoWaveLayout.items[SlotIndex].entry_index;
+  }
+
+  if (SlotIndex >= Ui->PickerLayout.slot_count) {
     return MAX_UINTN;
   }
 
@@ -2534,7 +2643,7 @@ UniXNUUiPickerIsLangSlot (
   IN UINTN            SlotIndex
   )
 {
-  if ((Ui == NULL) || !Ui->PickerReady || (SlotIndex >= Ui->PickerLayout.slot_count)) {
+  if ((Ui == NULL) || !Ui->PickerReady || (Ui->Theme == UniXNUThemeOppoWave) || (SlotIndex >= Ui->PickerLayout.slot_count)) {
     return FALSE;
   }
 

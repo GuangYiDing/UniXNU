@@ -1440,9 +1440,11 @@ ApplyRoot (
     Config->Theme = UniXNUThemeOcLike;
   } else if (AsciiStriCmp (Theme, "picker") == 0) {
     Config->Theme = UniXNUThemePicker;
+  } else if ((AsciiStriCmp (Theme, "oppo-wave") == 0) || (AsciiStriCmp (Theme, "wave") == 0)) {
+    Config->Theme = UniXNUThemeOppoWave;
   } else {
     Config->Theme = UniXNUThemeDefault;
-    ConfigError (Config, "[ui] theme '%a' is not default, oc-like or picker", Theme);
+    ConfigError (Config, "[ui] theme '%a' is not default, oc-like, picker or oppo-wave", Theme);
   }
 
   Lang = TomlGetString (Ui, "lang", (Config->Theme == UniXNUThemePicker) ? "zh" : "en");
@@ -1488,7 +1490,7 @@ ApplyRoot (
     }
   }
 
-  Config->QuietBoot = (Config->Theme == UniXNUThemePicker);
+  Config->QuietBoot = UNIXNU_IS_PICKER_THEME (Config->Theme);
   {
     TOML_NODE  *QbNode = TomlGet (Ui, "quiet_boot");
 

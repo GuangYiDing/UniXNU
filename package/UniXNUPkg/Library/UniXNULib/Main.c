@@ -481,7 +481,7 @@ UniXNURun (
   //
   ZeroMem (&Stats, sizeof (Stats));
   if (Config.QuietBoot &&
-      (Config.Theme == UniXNUThemePicker) &&
+      UNIXNU_IS_PICKER_THEME (Config.Theme) &&
       ((Config.Console == UniXNUConsoleAuto) || (Config.Console == UniXNUConsoleGraphics)))
   {
     ClearGopToObsidian ();
@@ -495,7 +495,7 @@ UniXNURun (
   UniXNUInjectAcpi (&Config, &Stats);
 
   UniXNUUiInit (&Config, &Ui);
-  if ((Ui.Mode == UniXNUUiGraphics) && (Ui.Theme == UniXNUThemePicker)) {
+  if ((Ui.Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui.Theme)) {
     UniXNUOpd2515TouchInit (&Config);
   }
 
@@ -545,12 +545,13 @@ UniXNURun (
       continue;
     }
 
+    UniXNUUiOppoWaveShowLaunching (&Ui, &BootCopy);
     UniXNUBootGuardOnLaunch (&Config, Index);
     UniXNUOpd2515TouchShutdown ();
     {
       BOOLEAN  QuietHandoff = (BOOLEAN)(Config.QuietBoot &&
                                         (Ui.Mode == UniXNUUiGraphics) &&
-                                        (Ui.Theme == UniXNUThemePicker) &&
+                                        UNIXNU_IS_PICKER_THEME (Ui.Theme) &&
                                         Ui.PickerReady &&
                                         (BootCopy.Type == UniXNUEntryXnu));
 
@@ -565,6 +566,7 @@ UniXNURun (
       }
     }
     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
+      UniXNUUiOppoWaveCleanup ();
       return EFI_SUCCESS;
     }
 
@@ -572,7 +574,7 @@ UniXNURun (
     // The payload returned or failed: back to the menu, without the
     // countdown so a broken default cannot loop on a machine with input.
     //
-    if ((Ui.Mode == UniXNUUiGraphics) && (Ui.Theme == UniXNUThemePicker)) {
+    if ((Ui.Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui.Theme)) {
       UniXNUOpd2515TouchInit (&Config);
     }
     UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);

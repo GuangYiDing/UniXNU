@@ -544,7 +544,7 @@ UniXNUOpd2515TouchInit (
     return;
   }
 
-  if ((Config->Theme != UniXNUThemePicker) ||
+  if (!UNIXNU_IS_PICKER_THEME (Config->Theme) ||
       (AsciiStriCmp (Config->BootGuardPlatform, "qcom-sm8845") != 0))
   {
     return;

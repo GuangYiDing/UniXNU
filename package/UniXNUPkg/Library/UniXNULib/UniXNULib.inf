@@ -16,8 +16,10 @@
 [Sources]
   Internal.h
   Opd2515TouchLogic.h
+  OppoWaveCore.h
   PickerAssets.h
   PickerLogic.h
+  UiOppoWave.inc
   Boot.c
   BootGuard.c
   BootRamDisk.c
