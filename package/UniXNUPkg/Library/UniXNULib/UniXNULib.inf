@@ -16,6 +16,7 @@
 [Sources]
   Internal.h
   Opd2515TouchLogic.h
+  OplusAblPatch.h
   PickerAssets.h
   PickerLogic.h
   Boot.c

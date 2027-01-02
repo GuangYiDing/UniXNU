@@ -885,4 +885,9 @@ UniXNUOpd2515TouchShutdown (
   VOID
   );
 
+VOID
+UniXNUCheckOffModeCharging (
+  IN EFI_HANDLE  ImageHandle
+  );
+
 #endif
