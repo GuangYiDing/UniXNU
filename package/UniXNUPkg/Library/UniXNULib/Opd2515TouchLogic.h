@@ -62,13 +62,59 @@ typedef int64_t   opd_i64;
 #define OPD_TOUCH_HBP_BAD_CSUM    2U
 #define OPD_TOUCH_HBP_BAD_LEN     3U
 
-#define OPD_TOUCH_THRESH_ENTER    100
-#define OPD_TOUCH_THRESH_HOLD     65
-#define OPD_TOUCH_RELEASE_FRAMES  2U
+#define OPD_TOUCH_THRESH_ENTER        120
+#define OPD_TOUCH_THRESH_FAST_ENTER   180
+#define OPD_TOUCH_THRESH_HOLD         70
+#define OPD_TOUCH_NBR_MIN             20
+#define OPD_TOUCH_FAST_NBR_MIN        50
+#define OPD_TOUCH_ENTER_FRAMES        2U
+#define OPD_TOUCH_RELEASE_FRAMES      2U
 #define OPD_TOUCH_SUB_THRESH      35
 #define OPD_TOUCH_WARMUP_FRAMES   10U
 #define OPD_TOUCH_CAL_FRAMES      8U
 #define OPD_TOUCH_NOISE_TAXEL_CAP 384U
+
+#define OPD_LINE_CELLS            OPD_TOUCH_COLS
+#define OPD_LINE_BEND             (1257 - 213)
+#define OPD_LINE_BLOCK            16U
+#define OPD_LINE_PARTS            8U
+#define OPD_LINE_PART             (OPD_LINE_CELLS / OPD_LINE_PARTS)
+#define OPD_LINE_HALF             (OPD_LINE_CELLS / 2U)
+#define OPD_LINE_FIRST            3U
+#define OPD_LINE_FLAT             16
+#define OPD_LINE_QUIET            12
+#define OPD_LINE_GOOD             340
+#define OPD_LINE_SEEN             24
+#define OPD_LINE_PROOF            40
+#define OPD_LINE_KNOWN            1200U
+#define OPD_LINE_FEW              20
+#define OPD_LINE_TURN             48
+#define OPD_LINE_EVEN             20
+
+#define OPD_BLOCK_NOTHING         0U
+#define OPD_BLOCK_BOTH_WAYS       1U
+#define OPD_BLOCK_SHAPE           2U
+
+typedef struct {
+  opd_i64  height;
+  opd_i32  offset;
+} OPD_TOUCH_LINE_FIT;
+
+typedef struct {
+  opd_i64  n;
+  opd_i64  s;
+  opd_i64  ss;
+  opd_i64  v;
+  opd_i64  sv;
+  opd_i32  points;
+} OPD_TOUCH_LINE_CELLS;
+
+static const opd_i32  gOpdTouchLineShape[OPD_LINE_CELLS] = {
+  1055, 1128, 1179, 1212, 1234, 1246, 1253, 1256, 1257, 1256, 1254, 1251,
+  1248, 1245, 1240, 1235, 1228, 1220, 1210, 1198, 1185, 1170, 1152, 1133,
+  1112, 1090, 1067, 1042, 1016,  990,  962,  934,  905,  875,  845,  812,
+   779,  743,  704,  663,  619,  571,  519,  464,  404,  342,  278,  213
+};
 
 typedef struct {
   opd_u32  touch_data_addr;
@@ -97,19 +143,29 @@ typedef struct {
   opd_u16  x;
   opd_u16  y;
   opd_i32  peak;
+  opd_i32  row_nbr;
+  opd_i32  col_nbr;
+  opd_u8   best_r;
+  opd_u8   best_c;
 } OPD_TOUCH_POINT;
 
 typedef struct {
-  opd_u32  frame_count;
-  opd_u8   base_ready;
-  opd_u8   was_down;
-  opd_u8   need_written_check;
-  opd_u8   release_streak;
-  opd_u16  last_x;
-  opd_u16  last_y;
-  opd_i32  base_fp[OPD_TOUCH_TAXELS];
-  opd_i32  delta[OPD_TOUCH_TAXELS];
-  opd_u8   fg_mask[OPD_TOUCH_TAXELS];
+  opd_u32             frame_count;
+  opd_u8              base_ready;
+  opd_u8              was_down;
+  opd_u8              need_written_check;
+  opd_u8              enter_streak;
+  opd_u8              cand_r;
+  opd_u8              cand_c;
+  opd_u8              release_streak;
+  opd_u16             last_x;
+  opd_u16             last_y;
+  opd_u32             line_known;
+  opd_u32             noisy_blocks;
+  OPD_TOUCH_LINE_FIT  line_fit[OPD_TOUCH_ROWS];
+  opd_i32             base_fp[OPD_TOUCH_TAXELS];
+  opd_i32             delta[OPD_TOUCH_TAXELS];
+  opd_u8              fg_mask[OPD_TOUCH_TAXELS];
 } OPD_TOUCH_TRACKER;
 
 static inline opd_u16
@@ -496,9 +552,18 @@ opd_touch_tracker_reset (
   tr->base_ready         = 0U;
   tr->was_down           = 0U;
   tr->need_written_check = 1U;
+  tr->enter_streak       = 0U;
+  tr->cand_r             = 0U;
+  tr->cand_c             = 0U;
   tr->release_streak     = 0U;
   tr->last_x             = 0U;
   tr->last_y             = 0U;
+  tr->line_known         = 0U;
+  tr->noisy_blocks       = 0U;
+  for (i = 0U; i < OPD_TOUCH_ROWS; i++) {
+    tr->line_fit[i].height = 0;
+    tr->line_fit[i].offset = 0;
+  }
   for (i = 0U; i < OPD_TOUCH_TAXELS; i++) {
     tr->base_fp[i] = 0;
     tr->delta[i]   = 0;
@@ -537,6 +602,309 @@ opd_touch_median_sorted (
   return buf[n / 2U];
 }
 
+static inline opd_i32
+opd_line_part (
+  opd_i64  height,
+  opd_i32  shape
+  )
+{
+  return (opd_i32)((height * (opd_i64)shape + (1LL << 25)) >> 26);
+}
+
+static inline opd_i32
+opd_line_off (
+  const opd_i32             *d,
+  const OPD_TOUCH_LINE_FIT  *f,
+  opd_u32                   c
+  )
+{
+  return d[c] - f->offset - opd_line_part (f->height, gOpdTouchLineShape[c]);
+}
+
+static inline int
+opd_line_cells (
+  const opd_i32             *d,
+  const OPD_TOUCH_LINE_FIT  *f,
+  OPD_TOUCH_LINE_CELLS      *q
+  )
+{
+  opd_u32  c;
+
+  q->n      = 0;
+  q->s      = 0;
+  q->ss     = 0;
+  q->v      = 0;
+  q->sv     = 0;
+  q->points = 0;
+
+  for (c = 0U; c < OPD_LINE_CELLS; c++) {
+    opd_i64  shape = (opd_i64)gOpdTouchLineShape[c];
+    opd_i32  off   = opd_line_off (d, f, c);
+
+    if (off > OPD_LINE_QUIET) {
+      q->points -= OPD_LINE_QUIET;
+    }
+
+    if ((off > OPD_LINE_QUIET) || (off < -OPD_LINE_QUIET)) {
+      continue;
+    }
+
+    q->n++;
+    q->s  += shape;
+    q->ss += shape * shape;
+    q->v  += (opd_i64)d[c];
+    q->sv += (opd_i64)d[c] * shape;
+    q->points += OPD_LINE_QUIET - ((off < 0) ? -off : off);
+  }
+
+  if ((q->n >= (opd_i64)(OPD_LINE_CELLS / 3U)) &&
+      ((q->n * q->ss - q->s * q->s) >= (q->n * q->n * 32LL * 32LL)))
+  {
+    return 1;
+  }
+
+  q->points = 0;
+  return 0;
+}
+
+static inline opd_i64
+opd_line_flat (
+  const opd_i32       *d,
+  OPD_TOUCH_LINE_FIT  *out
+  )
+{
+  opd_i32  least = d[0];
+  opd_i32  most  = d[0];
+  opd_i64  sum   = 0;
+  opd_u32  c;
+
+  for (c = 0U; c < OPD_LINE_CELLS; c++) {
+    if (d[c] < least) {
+      least = d[c];
+    }
+
+    if (d[c] > most) {
+      most = d[c];
+    }
+
+    sum += (opd_i64)d[c];
+  }
+
+  out->height = 0;
+  out->offset = (opd_i32)((sum + ((sum >= 0) ? 24LL : -24LL)) / 48LL);
+  return (opd_i64)most - (opd_i64)least;
+}
+
+static inline int
+opd_line_turns (
+  const OPD_TOUCH_LINE_FIT  *f,
+  opd_i32                   most
+  )
+{
+  opd_i32  bend = opd_line_part (f->height, OPD_LINE_BEND);
+  opd_i32  end  = f->offset + opd_line_part (f->height, gOpdTouchLineShape[OPD_LINE_CELLS - 1U]);
+
+  return (bend < 0) ? ((-bend > most) && (end > most)) : ((bend > most) && (-end > most));
+}
+
+static inline void
+opd_line_attempt (
+  const opd_i32         *d,
+  opd_i32               a,
+  opd_i32               shape_a,
+  opd_i32               b,
+  opd_i32               shape_b,
+  OPD_TOUCH_LINE_CELLS  *best
+  )
+{
+  OPD_TOUCH_LINE_FIT    f;
+  OPD_TOUCH_LINE_CELLS  q;
+
+  if ((best->points >= OPD_LINE_GOOD) || (shape_a == shape_b)) {
+    return;
+  }
+
+  f.height = (((opd_i64)a - (opd_i64)b) * (1LL << 26)) / (opd_i64)(shape_a - shape_b);
+  f.offset = (a - opd_line_part (f.height, shape_a) + b - opd_line_part (f.height, shape_b)) / 2;
+  if ((opd_line_cells (d, &f, &q) != 0) && (q.points > best->points)) {
+    *best = q;
+  }
+}
+
+static inline opd_i32
+opd_line_part_mid (
+  const opd_i32  *from,
+  opd_i32        *scratch
+  )
+{
+  opd_u32  c;
+
+  for (c = 0U; c < OPD_LINE_PART; c++) {
+    scratch[c] = from[c];
+  }
+
+  return opd_touch_median_sorted (scratch, OPD_LINE_PART);
+}
+
+static inline int
+opd_line_fit (
+  const opd_i32       *d,
+  opd_i32             *scratch,
+  OPD_TOUCH_LINE_FIT  *out
+  )
+{
+  OPD_TOUCH_LINE_CELLS  best;
+  opd_u32               c;
+  opd_i64               denom;
+  opd_i64               slope;
+
+  if (opd_line_flat (d, out) <= (opd_i64)OPD_LINE_FLAT) {
+    return 1;
+  }
+
+  best.n      = 0;
+  best.s      = 0;
+  best.ss     = 0;
+  best.v      = 0;
+  best.sv     = 0;
+  best.points = 0;
+
+  for (c = OPD_LINE_HALF; c > OPD_LINE_FIRST; ) {
+    c--;
+    opd_line_attempt (
+      d,
+      d[c],
+      gOpdTouchLineShape[c],
+      d[c + OPD_LINE_HALF],
+      gOpdTouchLineShape[c + OPD_LINE_HALF],
+      &best
+      );
+  }
+
+  if (best.points < OPD_LINE_GOOD) {
+    opd_i32  part[OPD_LINE_PARTS];
+    opd_i32  shape[OPD_LINE_PARTS];
+    opd_u32  i;
+    opd_u32  k;
+
+    for (i = 0U; i < OPD_LINE_PARTS; i++) {
+      part[i]  = opd_line_part_mid (d + i * OPD_LINE_PART, scratch);
+      shape[i] = opd_line_part_mid (gOpdTouchLineShape + i * OPD_LINE_PART, scratch);
+    }
+
+    for (i = 0U; i + 1U < OPD_LINE_PARTS; i++) {
+      for (k = i + 1U; k < OPD_LINE_PARTS; k++) {
+        opd_line_attempt (d, part[i], shape[i], part[k], shape[k], &best);
+      }
+    }
+  }
+
+  if ((best.points <= 0) || (best.n <= 0)) {
+    return 0;
+  }
+
+  denom = best.n * best.ss - best.s * best.s;
+  if (denom == 0) {
+    return 0;
+  }
+
+  slope       = ((best.n * best.sv - best.s * best.v) * 65536LL) / denom;
+  out->height = slope * 1024LL;
+  out->offset = (opd_i32)((((best.v * 65536LL - slope * best.s) / best.n) + (1LL << 15)) >> 16);
+  if ((best.n < (opd_i64)OPD_LINE_FEW) && ((out->offset > OPD_LINE_TURN) || (out->offset < -OPD_LINE_TURN))) {
+    return 0;
+  }
+
+  return (opd_line_turns (out, OPD_LINE_TURN) == 0) ? 1 : 0;
+}
+
+static inline opd_u8
+opd_line_fit_block (
+  const opd_i32       *d,
+  opd_u32             lines,
+  opd_i32             *scratch,
+  OPD_TOUCH_LINE_FIT  *fit
+  )
+{
+  int      full_up   = 0;
+  int      full_down = 0;
+  opd_i32  way       = 0;
+  opd_i32  changes   = 0;
+  opd_u32  r;
+
+  for (r = 0U; r < lines; r++, d += OPD_LINE_CELLS) {
+    OPD_TOUCH_LINE_FIT    *f = &fit[r];
+    int                   is_up;
+    int                   is_down;
+    OPD_TOUCH_LINE_CELLS  q;
+
+    if (opd_line_fit (d, scratch, f) == 0) {
+      opd_u32  c;
+
+      for (c = 0U; c < OPD_LINE_CELLS; c++) {
+        scratch[c] = d[c];
+      }
+
+      f->height = 0;
+      f->offset = opd_touch_median_sorted (scratch, OPD_LINE_CELLS);
+    }
+
+    is_up   = (f->height > ((opd_i64)OPD_LINE_SEEN * 65536LL)) ? 1 : 0;
+    is_down = (f->height < (-(opd_i64)OPD_LINE_SEEN * 65536LL)) ? 1 : 0;
+    if (((is_up == 0) && (is_down == 0)) ||
+        (opd_line_turns (f, OPD_LINE_EVEN) != 0) ||
+        (opd_line_cells (d, f, &q) == 0))
+    {
+      continue;
+    }
+
+    if (way == ((is_up != 0) ? -1 : 1)) {
+      changes++;
+    }
+
+    way = (is_up != 0) ? 1 : -1;
+    if (q.n >= (opd_i64)OPD_LINE_PROOF) {
+      if (is_up != 0) {
+        full_up = 1;
+      } else {
+        full_down = 1;
+      }
+    }
+  }
+
+  if (changes < 2) {
+    return OPD_BLOCK_NOTHING;
+  }
+
+  return ((full_up != 0) && (full_down != 0)) ? OPD_BLOCK_SHAPE : OPD_BLOCK_BOTH_WAYS;
+}
+
+static inline int
+opd_line_take_block (
+  opd_u8   shows,
+  opd_u32  *known
+  )
+{
+  if (shows == OPD_BLOCK_SHAPE) {
+    *known = OPD_LINE_KNOWN;
+  }
+
+  return ((*known > 0U) && (shows != OPD_BLOCK_NOTHING)) ? 1 : 0;
+}
+
+static inline void
+opd_line_take (
+  opd_i32                   *d,
+  const OPD_TOUCH_LINE_FIT  *f
+  )
+{
+  opd_u32  c;
+
+  for (c = 0U; c < OPD_LINE_CELLS; c++) {
+    d[c] = opd_line_off (d, f, c);
+  }
+}
+
 //
 // Process one 32x48 uint16 mutual-capacitance HBP matrix (3072 bytes) into a
 // single-finger touch coordinate (0..1679, 0..2519).
@@ -571,6 +939,10 @@ opd_touch_hbp_process_frame (
   out->x          = 0U;
   out->y          = 0U;
   out->peak       = 0;
+  out->row_nbr    = 0;
+  out->col_nbr    = 0;
+  out->best_r     = 0U;
+  out->best_c     = 0U;
 
   if ((tr == 0) || (mat == 0)) {
     return;
@@ -612,9 +984,15 @@ opd_touch_hbp_process_frame (
   //
   // Signed delta (raw - base), then 3-pass foreground-masked CMR matching
   // Opd2515TouchHbp.h:
-  //   Pass 0: rough row median + col median (removes OLED row/col stripes first)
-  //   Pass 1: flag true foreground taxels (|d| >= 80) + 3x3 shoulders
-  //   Pass 2: refine residual row/col background using unmasked background only
+  //   Pass 0a: 16-row curved USB-C EMI block fit on raw delta first (catches
+  //            full-panel 32-row bimodal curved EMI before col median can snap
+  //            to one polarity and double the opposite polarity)
+  //   Pass 0b: rough col median across all 32 rows (strips OLED col stripes)
+  //   Pass 0c: for any block not yet shaped, retry 16-row curved EMI block fit
+  //            (now catches combined OLED col_cmr + curved EMI) or fall back to
+  //            plain row median
+  //   Pass 1:  flag true foreground taxels (d <= -80) + 3x3 shoulders
+  //   Pass 2:  refine residual row/col background using unmasked background only
   //
   for (i = 0U; i < OPD_TOUCH_TAXELS; i++) {
     opd_i32  raw = (opd_i32)opd_touch_le16 (mat + i * 2U);
@@ -623,29 +1001,87 @@ opd_touch_hbp_process_frame (
     tr->fg_mask[i] = 0U;
   }
 
-  for (r = 0U; r < OPD_TOUCH_ROWS; r++) {
-    opd_i32  med;
+  int  frame_shaped = 0;
+  {
+    opd_u8   block_shaped[(OPD_TOUCH_ROWS + OPD_LINE_BLOCK - 1U) / OPD_LINE_BLOCK];
+    opd_u32  blk_idx;
 
+    if (tr->line_known > 0U) {
+      tr->line_known--;
+    }
+
+    for (blk_idx = 0U; blk_idx < (opd_u32)(sizeof (block_shaped) / sizeof (block_shaped[0])); blk_idx++) {
+      block_shaped[blk_idx] = 0U;
+    }
+
+    /* Pass 0a: curved-row fit before column median */
+    for (r = 0U; r < OPD_TOUCH_ROWS; r += OPD_LINE_BLOCK) {
+      opd_u32  blk_lines = ((OPD_TOUCH_ROWS - r) < OPD_LINE_BLOCK) ? (OPD_TOUCH_ROWS - r) : OPD_LINE_BLOCK;
+      opd_u8   shows     = opd_line_fit_block (tr->delta + r * OPD_TOUCH_COLS, blk_lines, tmp, tr->line_fit + r);
+
+      if (opd_line_take_block (shows, &tr->line_known) != 0) {
+        opd_u32  rr;
+
+        block_shaped[r / OPD_LINE_BLOCK] = 1U;
+        frame_shaped                     = 1;
+        tr->noisy_blocks++;
+        for (rr = 0U; rr < blk_lines; rr++) {
+          opd_line_take (tr->delta + (r + rr) * OPD_TOUCH_COLS, &tr->line_fit[r + rr]);
+        }
+      }
+    }
+
+    /* Pass 0b: rough column median strips flat OLED column common-mode noise */
     for (c = 0U; c < OPD_TOUCH_COLS; c++) {
-      tmp[c] = tr->delta[r * OPD_TOUCH_COLS + c];
+      opd_i32  med;
+
+      for (r = 0U; r < OPD_TOUCH_ROWS; r++) {
+        tmp[r] = tr->delta[r * OPD_TOUCH_COLS + c];
+      }
+
+      med = opd_touch_median_sorted (tmp, OPD_TOUCH_ROWS);
+      for (r = 0U; r < OPD_TOUCH_ROWS; r++) {
+        tr->delta[r * OPD_TOUCH_COLS + c] -= med;
+      }
     }
 
-    med = opd_touch_median_sorted (tmp, OPD_TOUCH_COLS);
-    for (c = 0U; c < OPD_TOUCH_COLS; c++) {
-      tr->delta[r * OPD_TOUCH_COLS + c] -= med;
-    }
-  }
+    /* Pass 0c: retry curved-row fit on unshaped blocks after col_cmr removal, else row median */
+    for (r = 0U; r < OPD_TOUCH_ROWS; r += OPD_LINE_BLOCK) {
+      opd_u32  blk_lines = ((OPD_TOUCH_ROWS - r) < OPD_LINE_BLOCK) ? (OPD_TOUCH_ROWS - r) : OPD_LINE_BLOCK;
+      opd_u32  rr;
 
-  for (c = 0U; c < OPD_TOUCH_COLS; c++) {
-    opd_i32  med;
+      if (block_shaped[r / OPD_LINE_BLOCK] != 0U) {
+        continue;
+      }
 
-    for (r = 0U; r < OPD_TOUCH_ROWS; r++) {
-      tmp[r] = tr->delta[r * OPD_TOUCH_COLS + c];
-    }
+      {
+        opd_u8  shows = opd_line_fit_block (tr->delta + r * OPD_TOUCH_COLS, blk_lines, tmp, tr->line_fit + r);
 
-    med = opd_touch_median_sorted (tmp, OPD_TOUCH_ROWS);
-    for (r = 0U; r < OPD_TOUCH_ROWS; r++) {
-      tr->delta[r * OPD_TOUCH_COLS + c] -= med;
+        if (opd_line_take_block (shows, &tr->line_known) != 0) {
+          block_shaped[r / OPD_LINE_BLOCK] = 1U;
+          frame_shaped                     = 1;
+          tr->noisy_blocks++;
+          for (rr = 0U; rr < blk_lines; rr++) {
+            opd_line_take (tr->delta + (r + rr) * OPD_TOUCH_COLS, &tr->line_fit[r + rr]);
+          }
+
+          continue;
+        }
+      }
+
+      for (rr = 0U; rr < blk_lines; rr++) {
+        opd_i32  *rp = tr->delta + (r + rr) * OPD_TOUCH_COLS;
+        opd_i32  med;
+
+        for (c = 0U; c < OPD_TOUCH_COLS; c++) {
+          tmp[c] = rp[c];
+        }
+
+        med = opd_touch_median_sorted (tmp, OPD_TOUCH_COLS);
+        for (c = 0U; c < OPD_TOUCH_COLS; c++) {
+          rp[c] -= med;
+        }
+      }
     }
   }
 
@@ -761,11 +1197,18 @@ opd_touch_hbp_process_frame (
 
   out->calibrated = 1U;
   out->peak       = best_val;
+  out->best_r     = (opd_u8)best_r;
+  out->best_c     = (opd_u8)best_c;
 
   //
-  // Slowly adapt baseline when screen is untouched (tracks thermal drift).
+  // Slowly adapt baseline when screen is untouched and free of curved USB-C
+  // EMI (skipping adaptation on shaped frames prevents baking raw curved EMI
+  // into base_fp and causing phantom taps when EMI shifts or subsides).
   //
-  if ((best_val < (OPD_TOUCH_THRESH_ENTER / 2)) && (max_neg < (OPD_TOUCH_THRESH_ENTER / 2))) {
+  if ((frame_shaped == 0) &&
+      (best_val < (OPD_TOUCH_THRESH_ENTER / 2)) &&
+      (max_neg < (OPD_TOUCH_THRESH_ENTER / 2)))
+  {
     for (i = 0U; i < OPD_TOUCH_TAXELS; i++) {
       opd_i32  raw_fp = (opd_i32)opd_touch_le16 (mat + i * 2U) << 4U;
 
@@ -778,27 +1221,102 @@ opd_touch_hbp_process_frame (
   //
   if (active_taxels > OPD_TOUCH_NOISE_TAXEL_CAP) {
     tr->was_down       = 0U;
+    tr->enter_streak   = 0U;
     tr->release_streak = 0U;
     out->down          = 0U;
     return;
   }
 
   need = (tr->was_down != 0U) ? OPD_TOUCH_THRESH_HOLD : OPD_TOUCH_THRESH_ENTER;
-  if (best_val < need) {
-    if (tr->was_down != 0U) {
-      tr->release_streak++;
-      if (tr->release_streak < OPD_TOUCH_RELEASE_FRAMES) {
-        out->down = 1U;
-        out->x    = tr->last_x;
-        out->y    = tr->last_y;
-        return;
+  {
+    opd_i32  row_nbr_max = 0;
+    opd_i32  col_nbr_max = 0;
+    int      valid_blob;
+
+    if (best_r > 0U) {
+      opd_i32  v = tr->delta[(best_r - 1U) * OPD_TOUCH_COLS + best_c];
+      if (v > row_nbr_max) {
+        row_nbr_max = v;
       }
     }
 
-    tr->was_down       = 0U;
-    tr->release_streak = 0U;
-    out->down          = 0U;
-    return;
+    if (best_r + 1U < OPD_TOUCH_ROWS) {
+      opd_i32  v = tr->delta[(best_r + 1U) * OPD_TOUCH_COLS + best_c];
+      if (v > row_nbr_max) {
+        row_nbr_max = v;
+      }
+    }
+
+    if (best_c > 0U) {
+      opd_i32  v = tr->delta[best_r * OPD_TOUCH_COLS + (best_c - 1U)];
+      if (v > col_nbr_max) {
+        col_nbr_max = v;
+      }
+    }
+
+    if (best_c + 1U < OPD_TOUCH_COLS) {
+      opd_i32  v = tr->delta[best_r * OPD_TOUCH_COLS + (best_c + 1U)];
+      if (v > col_nbr_max) {
+        col_nbr_max = v;
+      }
+    }
+
+    out->row_nbr = row_nbr_max;
+    out->col_nbr = col_nbr_max;
+
+    valid_blob = (best_val >= need) &&
+                 ((tr->was_down != 0U) ||
+                  ((row_nbr_max >= OPD_TOUCH_NBR_MIN) && (col_nbr_max >= OPD_TOUCH_NBR_MIN)));
+
+    if (!valid_blob) {
+      tr->enter_streak = 0U;
+      if (tr->was_down != 0U) {
+        tr->release_streak++;
+        if (tr->release_streak < OPD_TOUCH_RELEASE_FRAMES) {
+          out->down = 1U;
+          out->x    = tr->last_x;
+          out->y    = tr->last_y;
+          return;
+        }
+      }
+
+      tr->was_down       = 0U;
+      tr->release_streak = 0U;
+      out->down          = 0U;
+      return;
+    }
+
+    if (tr->was_down == 0U) {
+      int      fast_finger = (best_val >= OPD_TOUCH_THRESH_FAST_ENTER) &&
+                             (row_nbr_max >= OPD_TOUCH_FAST_NBR_MIN) &&
+                             (col_nbr_max >= OPD_TOUCH_FAST_NBR_MIN);
+      opd_i32  dr = (opd_i32)best_r - (opd_i32)tr->cand_r;
+      opd_i32  dc = (opd_i32)best_c - (opd_i32)tr->cand_c;
+
+      if (dr < 0) {
+        dr = -dr;
+      }
+
+      if (dc < 0) {
+        dc = -dc;
+      }
+
+      if ((tr->enter_streak > 0U) && (dr <= 2) && (dc <= 2)) {
+        if (tr->enter_streak < 255U) {
+          tr->enter_streak++;
+        }
+      } else {
+        tr->enter_streak = 1U;
+      }
+
+      tr->cand_r = (opd_u8)best_r;
+      tr->cand_c = (opd_u8)best_c;
+
+      if (!fast_finger && (tr->enter_streak < OPD_TOUCH_ENTER_FRAMES)) {
+        out->down = 0U;
+        return;
+      }
+    }
   }
 
   tr->release_streak = 0U;

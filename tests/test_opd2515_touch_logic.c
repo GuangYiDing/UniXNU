@@ -264,41 +264,213 @@ static void test_hbp_tracker_and_cmr(void) {
     opd_touch_hbp_process_frame(&tr, mat, &pt);
     assert(pt.calibrated == 1U && pt.down == 0U);
 
-    // Finger tap at center (r=15, c=23) with +-250 OLED common-mode noise
-    fill_matrix(mat, 2000U, 250, 120, 15, 23, 300);
+    // USB-C 16-row curved kLineShape interference COMBINED with +-120 OLED col_cmr
+    // (must still match and cancel curved EMI, and must NOT poison base_fp over 150 idle frames!)
+    {
+        static const int32_t amp[16] = {
+            240, -220, 260, -240, 210, -250, 230, -210,
+            -260, 240, -230, 250, -220, 210, -240, 260
+        };
+        uint32_t prev_noisy = tr.noisy_blocks;
+        int32_t  base_before = tr.base_fp[8U * OPD_TOUCH_COLS + 47U];
+        fill_matrix(mat, 2000U, 0, 120, -1, -1, 0);
+        for (uint32_t r = 0U; r < 16U; r++) {
+            for (uint32_t c = 0U; c < OPD_TOUCH_COLS; c++) {
+                int32_t v = (int32_t)opd_touch_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U);
+                v += (amp[r] * gOpdTouchLineShape[c]) / 1024;
+                put_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U, (uint16_t)v);
+            }
+        }
+        // Sustain combined OLED col_cmr + USB-C curved EMI for 150 idle frames
+        for (uint32_t f = 0U; f < 150U; f++) {
+            opd_touch_hbp_process_frame(&tr, mat, &pt);
+            assert(pt.calibrated == 1U && pt.down == 0U);
+        }
+        assert(tr.noisy_blocks >= prev_noisy + 150U);
+        // Red->Green check: base_fp must NOT have absorbed raw curved EMI during shaped frames!
+        assert(tr.base_fp[8U * OPD_TOUCH_COLS + 47U] == base_before);
+
+        // Now EMI drops to 0 ONLY on adjacent same-sign rows 7 & 8 while all other rows
+        // stay flat (changes < 2 -> shaped=0). With unpoisoned base_fp, zero phantom tap!
+        fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+        for (uint32_t r = 7U; r <= 8U; r++) {
+            for (uint32_t c = 0U; c < OPD_TOUCH_COLS; c++) {
+                put_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U, 2000U);
+            }
+        }
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+        assert(pt.calibrated == 1U && pt.down == 0U);
+        assert(pt.peak < 20);
+
+        // Full-panel 32-row bimodal curved EMI (17 negative rows, 15 positive rows including
+        // two adjacent +240 rows): Pass 0a MUST cancel before column median snaps to -240*shape
+        // and doubles the 15 positive rows into +480*shape!
+        {
+            static const int32_t amp32[32] = {
+                -240,  240, -240,  240, -240, -240,  240,  240,
+                -240,  240, -240,  240, -240,  240, -240, -240,
+                -240,  240, -240,  240, -240,  240,  240, -240,
+                -240,  240, -240,  240, -240,  240, -240,  240
+            };
+            fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+            for (uint32_t r = 0U; r < OPD_TOUCH_ROWS; r++) {
+                for (uint32_t c = 0U; c < OPD_TOUCH_COLS; c++) {
+                    int32_t v = 2000 + ((amp32[r] * gOpdTouchLineShape[c]) / 1024);
+                    put_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U, (uint16_t)v);
+                }
+            }
+            opd_touch_hbp_process_frame(&tr, mat, &pt);
+            assert(pt.calibrated == 1U && pt.down == 0U);
+            assert(pt.peak < 20);
+        }
+
+        // Now place a realistic light BOE XN254 finger tap (dip=180) at (r=8, c=20)
+        // ON TOP of combined OLED col_cmr=120 + massive USB-C curved EMI -> enters cleanly
+        // in 2 frames with accurate coordinates!
+        fill_matrix(mat, 2000U, 0, 120, 8, 20, 180);
+        for (uint32_t r = 0U; r < 16U; r++) {
+            for (uint32_t c = 0U; c < OPD_TOUCH_COLS; c++) {
+                int32_t v = (int32_t)opd_touch_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U);
+                v += (amp[r] * gOpdTouchLineShape[c]) / 1024;
+                put_le16(mat + (r * OPD_TOUCH_COLS + c) * 2U, (uint16_t)v);
+            }
+        }
+        for (uint32_t f = 0U; f < OPD_TOUCH_ENTER_FRAMES; f++) {
+            opd_touch_hbp_process_frame(&tr, mat, &pt);
+        }
+        assert(pt.calibrated == 1U && pt.down == 1U);
+        // Expected: x ~= 8/31 * 1679 = 433, y ~= 20/47 * 2519 = 1072
+        assert(pt.x >= 400U && pt.x <= 470U);
+        assert(pt.y >= 1030U && pt.y <= 1115U);
+
+        // Lift cleanly
+        fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+        for (uint32_t f = 0U; f < OPD_TOUCH_RELEASE_FRAMES; f++) {
+            opd_touch_hbp_process_frame(&tr, mat, &pt);
+        }
+        assert(pt.down == 0U);
+    }
+
+    // 1D single-row spike (row 14 seam) -> MUST be rejected even at 250 dip!
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    for (uint32_t c = 18U; c <= 24U; c++) {
+        put_le16(mat + (14U * OPD_TOUCH_COLS + c) * 2U, 1750U);
+    }
+    for (uint32_t f = 0U; f < 4U; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+        assert(pt.calibrated == 1U && pt.down == 0U);
+    }
+
+    // 1D single-column spike (col 20, 7 consecutive rows, col_nbr == 0) -> MUST be rejected!
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    for (uint32_t r = 10U; r <= 16U; r++) {
+        put_le16(mat + (r * OPD_TOUCH_COLS + 20U) * 2U, 1750U);
+    }
+    for (uint32_t f = 0U; f < 4U; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+        assert(pt.calibrated == 1U && pt.down == 0U);
+    }
+
+    // Spatial-jump reset of enter_streak: light borderline tap jumps >2 taxels between Frame 1 and Frame 2 -> stays up!
+    fill_matrix(mat, 2000U, 0, 0, 10, 10, 145);
     opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(pt.down == 0U && tr.enter_streak == 1U);
+    fill_matrix(mat, 2000U, 0, 0, 20, 35, 145);
+    opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(pt.down == 0U && tr.enter_streak == 1U);
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(tr.enter_streak == 0U);
+
+    // Real finger tap at center (r=15, c=23) with +-250 OLED common-mode noise
+    fill_matrix(mat, 2000U, 250, 120, 15, 23, 250);
+    for (uint32_t f = 0U; f < OPD_TOUCH_ENTER_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
     assert(pt.calibrated == 1U && pt.down == 1U);
     // Expected: x ~= 15/31 * 1679 = 812, y ~= 23/47 * 2519 = 1232
     assert(pt.x >= 790U && pt.x <= 835U);
     assert(pt.y >= 1200U && pt.y <= 1265U);
 
-    // Hysteresis hold: dip drops to 80 (between 65 and 100) -> stays down
-    fill_matrix(mat, 2000U, 100, 50, 15, 23, 80);
+    // Hysteresis hold: dip drops to 85 (between 70 and 120) -> stays down
+    fill_matrix(mat, 2000U, 100, 50, 15, 23, 85);
     opd_touch_hbp_process_frame(&tr, mat, &pt);
     assert(pt.down == 1U);
 
-    // Release debounce: 1 low frame must NOT cause phantom release + re-press bounce!
+    // Release debounce (OPD_TOUCH_RELEASE_FRAMES=2): 1-frame dip holds down, 2nd frame releases
     fill_matrix(mat, 2000U, 100, 50, 15, 23, 40);
     opd_touch_hbp_process_frame(&tr, mat, &pt);
     assert(pt.down == 1U);
-    // Recovery after 1 low frame resets release_streak so a subsequent single low frame still holds!
-    fill_matrix(mat, 2000U, 100, 50, 15, 23, 250);
-    opd_touch_hbp_process_frame(&tr, mat, &pt);
-    assert(pt.down == 1U);
-    fill_matrix(mat, 2000U, 100, 50, 15, 23, 40);
-    opd_touch_hbp_process_frame(&tr, mat, &pt);
-    assert(pt.down == 1U);
-    // 2nd consecutive low frame lifts cleanly
     opd_touch_hbp_process_frame(&tr, mat, &pt);
     assert(pt.down == 0U);
 
-    // Corners: top-left (0,0) and bottom-right (31,47)
-    fill_matrix(mat, 2000U, 0, 0, 0, 0, 300);
+    // Fast 1-frame tap: realistic BOE XN254 finger (dip=280, strong 2D neighbors) registers on Frame 1!
+    fill_matrix(mat, 2000U, 0, 0, 10, 28, 280);
     opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(pt.down == 1U);
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    for (uint32_t f = 0U; f < OPD_TOUCH_RELEASE_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
+    assert(pt.down == 0U);
+
+    // Light borderline 2D tap (dip=145, nbr~70/96) requires 2 frames before entering
+    fill_matrix(mat, 2000U, 0, 0, 12, 24, 145);
+    opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(pt.down == 0U);
+    opd_touch_hbp_process_frame(&tr, mat, &pt);
+    assert(pt.down == 1U);
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    for (uint32_t f = 0U; f < OPD_TOUCH_RELEASE_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
+    assert(pt.down == 0U);
+
+    // line_known time-advance invariance (via real quiet frames) & reset dirty-state cleanup
+    {
+        opd_u32 known = 0U;
+        assert(opd_line_take_block(OPD_BLOCK_BOTH_WAYS, &known) == 0);
+        assert(opd_line_take_block(OPD_BLOCK_SHAPE, &known) == 1);
+        assert(known == OPD_LINE_KNOWN);
+        assert(opd_line_take_block(OPD_BLOCK_BOTH_WAYS, &known) == 1);
+
+        // Advance quiet frames through opd_touch_hbp_process_frame() to verify line_known decays to 0
+        tr.line_known = 3U;
+        fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+        for (uint32_t f = 0U; f < 3U; f++) {
+            opd_touch_hbp_process_frame(&tr, mat, &pt);
+        }
+        assert(tr.line_known == 0U);
+        assert(opd_line_take_block(OPD_BLOCK_BOTH_WAYS, &tr.line_known) == 0);
+
+        OPD_TOUCH_TRACKER dirty = tr;
+        dirty.line_known   = 500U;
+        dirty.noisy_blocks = 42U;
+        dirty.enter_streak = 2U;
+        opd_touch_tracker_reset(&dirty);
+        assert(dirty.line_known == 0U);
+        assert(dirty.noisy_blocks == 0U);
+        assert(dirty.enter_streak == 0U);
+        assert(dirty.base_ready == 0U);
+    }
+
+    // Corners: top-left (0,0) and bottom-right (31,47)
+    fill_matrix(mat, 2000U, 0, 0, 0, 0, 250);
+    for (uint32_t f = 0U; f < OPD_TOUCH_ENTER_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
     assert(pt.down == 1U && pt.x < 100U && pt.y < 100U);
 
-    fill_matrix(mat, 2000U, 0, 0, 31, 47, 300);
-    opd_touch_hbp_process_frame(&tr, mat, &pt);
+    fill_matrix(mat, 2000U, 0, 0, -1, -1, 0);
+    for (uint32_t f = 0U; f < OPD_TOUCH_RELEASE_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
+    assert(pt.down == 0U);
+
+    fill_matrix(mat, 2000U, 0, 0, 31, 47, 250);
+    for (uint32_t f = 0U; f < OPD_TOUCH_ENTER_FRAMES; f++) {
+        opd_touch_hbp_process_frame(&tr, mat, &pt);
+    }
     assert(pt.down == 1U && pt.x > 1580U && pt.y > 2420U);
 
     // Whole-screen transient noise burst (>384 scattered taxels) -> rejected safely
