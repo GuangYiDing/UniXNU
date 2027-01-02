@@ -275,7 +275,7 @@ DrawCountdown (
   CHAR16  Line[128];
 
   (VOID)HasInput;
-  if ((Ui->Mode == UniXNUUiGraphics) && (Ui->Theme == UniXNUThemePicker) && Ui->PickerReady) {
+  if ((Ui->Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui->Theme) && Ui->PickerReady) {
     UniXNUUiPickerDrawCountdown (Ui, Config, RemainingMs);
     return;
   }
@@ -347,7 +347,7 @@ UniXNUMenuRun (
   UINTN                          ChosenEntry;
 
   Count    = Config->EntryCount;
-  IsPicker = (Ui->Mode == UniXNUUiGraphics) && (Ui->Theme == UniXNUThemePicker);
+  IsPicker = (Ui->Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui->Theme);
   if (IsPicker) {
     IsPicker = UniXNUUiPickerPrepare (Ui, Config);
   }
@@ -388,7 +388,7 @@ UniXNUMenuRun (
   }
 
   UniXNUUiDrawFrame (Ui, Config);
-  IsPicker = (Ui->Mode == UniXNUUiGraphics) && (Ui->Theme == UniXNUThemePicker) && Ui->PickerReady;
+  IsPicker = (Ui->Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui->Theme) && Ui->PickerReady;
   if (!IsPicker) {
     TouchCount   = 0;
     Ui->HasTouch = FALSE;
@@ -459,10 +459,21 @@ UniXNUMenuRun (
   }
 
   UserActive      = FALSE;
-  TouchCooldownMs = 0;
+  TouchCooldownMs = (Ui->Theme == UniXNUThemeOppoWave) ? 800U : 0U;
   RotateAccum     = 0;
   LastShownSecond = -2;
   ChosenEntry     = Config->DefaultIndex;
+
+  if (gST->ConIn != NULL) {
+    UINTN  Drain;
+
+    for (Drain = 0; Drain < 16U; Drain++) {
+      if (EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+        break;
+      }
+    }
+  }
+
   picker_wall_clock_init (&WallClock, ReadArchCounterFreq (), ReadArchCounterTicks ());
   for ( ; ;) {
     INTN        Second = (RemainingMs < 0) ? -1 : (RemainingMs + 999) / 1000;
@@ -883,7 +894,7 @@ UniXNUMenuConfirm (
     return FALSE;
   }
 
-  IsPicker = (Ui->Mode == UniXNUUiGraphics) && (Ui->Theme == UniXNUThemePicker) && Ui->PickerReady;
+  IsPicker = (Ui->Mode == UniXNUUiGraphics) && UNIXNU_IS_PICKER_THEME (Ui->Theme) && Ui->PickerReady;
 
   //
   // With choices the items are the choices and then Cancel, and Cancel is shown first, so the first press cannot confirm anything.

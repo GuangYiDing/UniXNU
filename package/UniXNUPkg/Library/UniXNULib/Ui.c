@@ -780,7 +780,7 @@ UniXNUUiInit (
       Ui->Rotation = Rot;
       picker_logical_dims (Ui->PhysWidth, Ui->PhysHeight, Ui->Rotation, &Ui->Width, &Ui->Height);
       Ui->Portrait = UniXNUUiChoosePortrait (Config->Layout, Config->PortraitBelow, Ui->Width, Ui->Height);
-      if (Ui->Theme == UniXNUThemePicker) {
+      if (UNIXNU_IS_PICKER_THEME (Ui->Theme)) {
         if (!UniXNUUiPickerInit (Config, Ui)) {
           UniXNULog ("ui: picker layout unsupported for %ux%u, falling back to oc-like", Ui->Width, Ui->Height);
           Ui->Theme = UniXNUThemeOcLike;
@@ -817,8 +817,9 @@ UniXNUUiInit (
       (UINT32)Ui->Rotation * 90U,
       (UINT32)Ui->Scale,
       Ui->Portrait ? "portrait" : "landscape",
-      (Ui->Theme == UniXNUThemePicker) ? "picker"
-        : ((Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default")
+      (Ui->Theme == UniXNUThemeOppoWave) ? "oppo-wave"
+        : ((Ui->Theme == UniXNUThemePicker) ? "picker"
+        : ((Ui->Theme == UniXNUThemeOcLike) ? "oc-like" : "default"))
       );
   } else if (Ui->Mode == UniXNUUiText) {
     UniXNULog ("ui: text console %ux%u", (UINT32)Ui->TextColumns, (UINT32)Ui->TextRows);
@@ -871,7 +872,7 @@ UniXNUUiDrawFrame (
     return;
   }
 
-  if (Ui->Theme == UniXNUThemePicker) {
+  if (UNIXNU_IS_PICKER_THEME (Ui->Theme)) {
     UniXNUUiPickerDrawFrame (Ui, Config);
     return;
   }
@@ -989,7 +990,7 @@ UniXNUUiDrawEntry (
     return;
   }
 
-  if (Ui->Theme == UniXNUThemePicker) {
+  if (UNIXNU_IS_PICKER_THEME (Ui->Theme)) {
     UniXNUUiPickerDrawEntry (Ui, Config, Index, Selected);
     return;
   }
@@ -1055,7 +1056,7 @@ UniXNUUiDrawStatus (
     return;
   }
 
-  if (Ui->Theme == UniXNUThemePicker) {
+  if (UNIXNU_IS_PICKER_THEME (Ui->Theme)) {
     UniXNUUiPickerDrawStatus (Ui, Line, Text);
     return;
   }

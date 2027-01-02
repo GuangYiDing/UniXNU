@@ -29,6 +29,7 @@
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/SimpleTextOut.h>
 #include "PickerLogic.h"
+#include "OppoWaveCore.h"
 
 #define UNIXNU_VERSION_STRING  "0.1.0"
 
@@ -259,8 +260,12 @@ typedef enum {
 typedef enum {
   UniXNUThemeDefault,
   UniXNUThemeOcLike,
-  UniXNUThemePicker
+  UniXNUThemePicker,
+  UniXNUThemeOppoWave
 } UNIXNU_THEME;
+
+#define UNIXNU_IS_PICKER_THEME(Theme) \
+  (((Theme) == UniXNUThemePicker) || ((Theme) == UniXNUThemeOppoWave))
 
 typedef enum {
   UniXNULangEn = 0,
@@ -615,6 +620,7 @@ typedef struct {
   BOOLEAN                         HasInput;
   BOOLEAN                         PickerReady;
   PICKER_LAYOUT                   PickerLayout;
+  OPPO_WAVE_LAYOUT                OppoWaveLayout;
   UINTN                           Margin;           ///< Portrait side margin.
   UINTN                           CardTop;          ///< Top of the TUI card surface (oc-like).
   UINTN                           CardHeight;       ///< Portrait entry card height / TUI card height.
@@ -882,6 +888,17 @@ UniXNUOpd2515TouchInit (
 
 VOID
 UniXNUOpd2515TouchShutdown (
+  VOID
+  );
+
+VOID
+UniXNUUiOppoWaveShowLaunching (
+  IN UNIXNU_UI           *Ui,
+  IN CONST UNIXNU_ENTRY  *Entry
+  );
+
+VOID
+UniXNUUiOppoWaveCleanup (
   VOID
   );
 
