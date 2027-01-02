@@ -136,11 +136,9 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
     def prepare_tree(self, *, spaced=False, with_source=True, workspace=None):
         prefix = 'availability versions ' if spaced else 'availability-versions-'
-        # The ordinary-path case must not inherit spaces from the host TMPDIR.
-        base = Path(tempfile.gettempdir()).resolve()
-        if not spaced and any(c.isspace() for c in str(base)):
-            base = Path('/tmp').resolve()
-        temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=base)
+        # Control the entire test path. A host TMPDIR containing whitespace or
+        # CMake brackets would change which path and delimiter we exercise.
+        temporary = tempfile.TemporaryDirectory(prefix=prefix, dir='/tmp')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
         if workspace:
