@@ -136,7 +136,11 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
     def prepare_tree(self, *, spaced=False, with_source=True, workspace=None):
         prefix = 'availability versions ' if spaced else 'availability-versions-'
-        temporary = tempfile.TemporaryDirectory(prefix=prefix)
+        # The ordinary-path case must not inherit spaces from the host TMPDIR.
+        base = Path(tempfile.gettempdir()).resolve()
+        if not spaced and any(c.isspace() for c in str(base)):
+            base = Path('/tmp').resolve()
+        temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=base)
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
         if workspace:
@@ -360,7 +364,7 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
         result = self.run_stage(root, tools)
 
-        self.assertNotEqual(result.returncode, POST_STAGE_SENTINEL)
+        self.assertNotIn(result.returncode, (0, POST_STAGE_SENTINEL))
         self.assertFalse((root / 'post-availability-stage-reached').exists())
         self.assertIn('synthetic AvailabilityVersions configure failure', result.stdout)
         self.assertFalse(
@@ -373,7 +377,7 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
         result = self.run_stage(root, tools)
 
-        self.assertNotEqual(result.returncode, POST_STAGE_SENTINEL)
+        self.assertNotIn(result.returncode, (0, POST_STAGE_SENTINEL))
         self.assertFalse((root / 'post-availability-stage-reached').exists())
         self.assertIn('synthetic AvailabilityVersions install failure', result.stdout)
         self.assertFalse(
@@ -395,7 +399,7 @@ class AvailabilityVersionsStageTests(unittest.TestCase):
 
                 result = self.run_stage(root, tools)
 
-                self.assertNotEqual(result.returncode, POST_STAGE_SENTINEL)
+                self.assertNotIn(result.returncode, (0, POST_STAGE_SENTINEL))
                 self.assertFalse((root / 'post-availability-stage-reached').exists())
                 self.assertIn('expected exactly one AvailabilityVersions symlink rule', result.stdout)
                 self.assertEqual(digest(cmake_lists), original)
